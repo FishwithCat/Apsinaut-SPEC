@@ -1,0 +1,24 @@
+
+running 20 tests
+test atmosphere::tests::eclipse_and_extinction ... ok
+test flight::tests::ground_presets_and_rim_crossing ... ok
+test flight::tests::horizon_tours ... ok
+test flight::tests::photo_settings_and_legacy_replays ... ok
+test flight::tests::recording_round_trip_and_dateline ... ok
+test flight::tests::review_views ... ok
+test geo::tests::geodetic_round_trip ... ok
+test rocks::tests::anchors_survive_reload_and_stitching ... ok
+test terrain::airborne_origin_limits_uploads_and_near_ground_roundoff ... ok
+test terrain::vertex_cache_handles_reorder_capacity_and_origin ... ok
+test flight::tests::replay_below_terrain_is_lifted_to_the_rendered_surface ... ok
+test tiles::tests::all_stitch_patterns_cover_the_square_once ... ok
+test flight::tests::cross_date_line_and_poles_without_reversing ... ok
+test tiles::tests::pack_crc_and_complete_siblings ... ok
+test surface::tests::disabled_missing_and_truncated_detail_keep_base ... ok
+test flight::tests::manual_takeover_stops_clock_and_respects_surface ... ok
+test surface::tests::partial_and_settled_cuts_are_closed ... ok
+test verify::dem_accuracy ... ok
+test flight::tests::low_sun_walk_holds_agl_and_allows_takeover ... ok
+test flight::tests::timeline ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s

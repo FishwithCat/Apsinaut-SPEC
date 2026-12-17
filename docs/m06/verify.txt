@@ -1,0 +1,48 @@
+Apple M1 · Metal · 1600×1000 · timestamps true
+sphere h=1.7 sphere_dip=0.041856° diameter=179.916288° max_error=0.156413px
+sphere h=10000 sphere_dip=3.208115° diameter=173.583769° max_error=0.499884px
+sphere h=30000 sphere_dip=5.549375° diameter=168.901249° max_error=0.499735px
+sphere h=100000 sphere_dip=10.085857° diameter=159.828286° max_error=0.498275px
+sphere h=400000 sphere_dip=19.792597° diameter=140.414807° max_error=0.499125px
+sphere h=800000 sphere_dip=27.322189° diameter=125.355623° max_error=0.499127px
+WGS84 h=1.7 sphere_dip=0.041856° diameter=179.916288° max_error=0.158164px
+WGS84 h=10000 sphere_dip=3.208115° diameter=173.583769° max_error=0.499572px
+WGS84 h=30000 sphere_dip=5.549375° diameter=168.901249° max_error=0.499161px
+WGS84 h=100000 sphere_dip=10.085857° diameter=159.828286° max_error=0.499810px
+WGS84 h=400000 sphere_dip=19.792597° diameter=140.414807° max_error=0.499776px
+WGS84 h=800000 sphere_dip=27.322189° diameter=125.355623° max_error=0.499931px
+G1 L20 317 tiles h=1162.6999999989916
+G1 GPU p50 8.162 ms p95 9.288 ms
+G1 direct sun GPU p50 36.858 ms, RGB MAE 0.0258/255, peak 1
+G2 L20 317 tiles h=1162.6999999989916
+G2 GPU p50 8.104 ms p95 9.440 ms
+O1 L9 68 tiles h=400000
+O1 GPU p50 7.240 ms p95 8.867 ms
+O1 cloud highlights 374692, shadow pixels 6089
+O1 direct sun GPU p50 64.826 ms, RGB MAE 0.0328/255, peak 1
+O2 L6 23 tiles h=400000
+O2 GPU p50 4.001 ms p95 5.159 ms
+O2 direct sun GPU p50 7.848 ms, RGB MAE 0.0019/255, peak 4
+10km L20 141 tiles h=10000
+10km GPU p50 7.282 ms p95 8.290 ms
+30km L9 85 tiles h=30000
+30km GPU p50 7.544 ms p95 9.474 ms
+Shell 2000 m, 20 cm step RGB MAE 0.31604/255, turn/return 0 changed channels, peak 0
+Shell 3000 m, 20 cm step RGB MAE 0.01370/255, turn/return 0 changed channels, peak 0
+Shell 4000 m, 20 cm step RGB MAE 0.05513/255, turn/return 0 changed channels, peak 0
+cloud 22 h=1741.5374499972897
+cloud 24 h=2247.7043499978317
+cloud 25 h=2581.2999999981134
+cloud 26 h=2974.8956499983965
+cloud 27 h=3433.2351999986718
+cloud 28 h=3961.0625499989374
+cloud 29 h=4563.121599999183
+cloud 30 h=5244.156249999411
+cloud 31 h=6008.91039999961
+cloud 32 h=6862.127949999771
+Coast bright pixels: facing 142758, opposite 0
+G2 18 cm parallax: 45905/45905, shadow pixels near 64880, far 267868
+Rim walk 561 samples, 201.065 m, largest 0.25 s step 0.386 m
+Mauna Kea L13 265 tiles
+Mesh coverage: 47 frames, 0 uncovered pixels
+64 DEM centres, 61 within 1 m, p95 0.50374 m, max 2.42283 m

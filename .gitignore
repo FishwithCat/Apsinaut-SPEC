@@ -1,0 +1,7 @@
+/target/
+/runs/
+/data/
+.DS_Store
+__pycache__/
+
+/dist/

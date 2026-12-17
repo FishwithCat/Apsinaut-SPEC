@@ -1,0 +1,92 @@
+{
+  "date": "2026-12-17",
+  "samples": {
+    "etopo": {
+      "url": "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/15s/15s_surface_elev_gtif/ETOPO_2022_v1_15s_N30W165_surface.tif",
+      "offset": 0,
+      "bytes": 65536,
+      "sha256": "b90b24a8d81cd916a9acda3a6b6e83dbddfc4088e5f3deede3ae9f436b5fdb43",
+      "window": {
+        "crs": "EPSG:9518",
+        "resolution": [
+          0.004166666666666667,
+          0.004166666666666667
+        ],
+        "width": 3600,
+        "height": 3600,
+        "x": 2332,
+        "y": 2539,
+        "sample_size": 16,
+        "valid": 256,
+        "min": 938.9266967773438,
+        "max": 1192.720458984375
+      }
+    },
+    "etopo.tile": {
+      "url": "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/15s/15s_surface_elev_gtif/ETOPO_2022_v1_15s_N30W165_surface.tif",
+      "offset": 15713487,
+      "bytes": 175653,
+      "sha256": "3013325bece25d50c4e4fc8edba3ff48e797df7493f3dcef45809ec4f08fcc00"
+    },
+    "glo30": {
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_W156_00_DEM/Copernicus_DSM_COG_10_N19_00_W156_00_DEM.tif",
+      "offset": 0,
+      "bytes": 65536,
+      "sha256": "b0cf6ab7e6d1ab3e4b9426c4d8c0fa448c725744528bb1be5ea115080e3a4545",
+      "window": {
+        "crs": "EPSG:4326",
+        "resolution": [
+          0.0002777777777777778,
+          0.0002777777777777778
+        ],
+        "width": 3600,
+        "height": 3600,
+        "x": 2592,
+        "y": 2088,
+        "sample_size": 16,
+        "valid": 256,
+        "min": 1083.5311279296875,
+        "max": 1091.452880859375
+      }
+    },
+    "glo30.tile": {
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_W156_00_DEM/Copernicus_DSM_COG_10_N19_00_W156_00_DEM.tif",
+      "offset": 27701849,
+      "bytes": 1692347,
+      "sha256": "73ffede799a064cec4ef4e547d8fbc35405f79af6e8d48f36c27edd8bd3f0fe4"
+    },
+    "usgs.json": {
+      "url": "https://www.sciencebase.gov/catalog/item/5eb19f3882cefae35a29c363?format=json",
+      "offset": 0,
+      "bytes": 19564,
+      "sha256": "716cd05e1803067f204837107798e4fd92e99997e626ab83c6dc67c0efca295d"
+    },
+    "usgs.xml": {
+      "url": "https://www.sciencebase.gov/catalog/file/get/5eb19f3882cefae35a29c363?f=__disk__5f%2F29%2F18%2F5f291868acc011e01e852a0d2cabd37db0667c5a",
+      "offset": 0,
+      "bytes": 17934,
+      "sha256": "411dc898d1160f4e640d8a362a2a3dac628eb8c49c3ccfb21ca416898c7095fc"
+    },
+    "relief.zip.part": {
+      "url": "https://www.sciencebase.gov/catalog/file/get/5eb19f3882cefae35a29c363?f=__disk__27%2F03%2Fbf%2F2703bf571e787e08a9f370c2260f5654ac3cd8c0",
+      "offset": 0,
+      "bytes": 4194304,
+      "sha256": "c3099858fcb19d9a416a48a506ed76621a8010f425e12d85cacd776b3195cedb",
+      "window": {
+        "crs": "EPSG:6635",
+        "resolution": [
+          1.0,
+          1.0
+        ],
+        "width": 59405,
+        "height": 25350,
+        "x": 58040,
+        "y": 824,
+        "sample_size": 16,
+        "valid": 256,
+        "min": 64.0,
+        "max": 248.0
+      }
+    }
+  }
+}

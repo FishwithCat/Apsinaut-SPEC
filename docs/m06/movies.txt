@@ -1,0 +1,6 @@
+sunset 360 frames
+sunset.mp4 1600x1000 12.0s 360 samples at 30 fps
+scan 600 frames
+scan.mp4 1600x1000 20.0s 600 samples at 30 fps
+flight 3600 frames
+flight.mp4 1600x1000 120.0s 3600 samples at 30 fps

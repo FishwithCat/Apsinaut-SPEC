@@ -1,0 +1,5 @@
+policy,origin,cloud_frames,over_16.7ms,cpu_p95_ms,frame_p95_ms
+ellipsoid,new,776,474,7.974,20.234
+ellipsoid,same,4180,35,3.111,15.439
+agl,new,48,34,8.138,20.0
+agl,same,5127,14,3.396,15.034

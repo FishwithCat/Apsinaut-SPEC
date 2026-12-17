@@ -1,0 +1,402 @@
+use crate::{
+    geo::*,
+    rocks,
+    surface::Surface,
+    tiles::{Key, POINTS, indices},
+};
+use bevy_math::DVec3;
+use std::{cell::RefCell, collections::HashMap};
+use wgpu::{util::DeviceExt, *};
+
+pub const NEAR_SIZE: u32 = 1536;
+const MAX_ROCKS: usize = 16384;
+
+const SLOTS: usize = 6 + 3 * crate::surface::SPLITS;
+const TILE_BYTES: u64 = (POINTS * 16) as u64;
+
+// All tiles use the same origin so two copies of a shared vertex round
+// identically. Rebase in f64, keeping the final eye correction small.
+pub fn mesh_origin(site: Site, ground: f64) -> DVec3 {
+    // Near the ground preserve centimetre-scale features. Once airborne,
+    // allow a few AGLs of travel per cell. At 500 m AGL the maximum
+    // half-cell is 512 m, well below a pixel of f32 round-off at that range.
+    let clearance = (site.h - ground).max(1.);
+    let exponent = (clearance.log2().floor() as i32 + 2).clamp(4, 12);
+    let cell = 2f64.powi(exponent);
+    (site.ecef(WGS84) / cell).round() * cell
+}
+
+#[derive(Default)]
+struct VertexCache {
+    origin: DVec3,
+    slots: HashMap<Key, usize>,
+}
+
+impl VertexCache {
+    // Append newly visible tiles in one contiguous upload. A new cell or
+    // capacity miss invalidates all slots, including off-screen casters.
+    fn prepare(&mut self, origin: DVec3, tiles: &[(Key, usize)]) -> Vec<Key> {
+        if self.origin != origin {
+            self.origin = origin;
+            self.slots.clear();
+        }
+        let mut fresh: Vec<_> = tiles
+            .iter()
+            .map(|&(k, _)| k)
+            .filter(|k| !self.slots.contains_key(k))
+            .collect();
+        if self.slots.len() + fresh.len() > SLOTS {
+            self.slots.clear();
+            fresh = tiles.iter().map(|&(k, _)| k).collect();
+        }
+        for &k in &fresh {
+            self.slots.insert(k, self.slots.len());
+        }
+        fresh
+    }
+}
+
+struct Pipeline {
+    pipeline: RenderPipeline,
+    group: BindGroup,
+}
+
+impl Pipeline {
+    fn bind(&self, pass: &mut RenderPass) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+    }
+}
+
+// All passes share the same camera-relative geometry and reverse Z.
+pub struct Mesh {
+    terrain: Pipeline,
+    shadow: Pipeline,
+    stone: Pipeline,
+    stone_shadow: Pipeline,
+    vertices: Buffer,
+    cache: RefCell<VertexCache>,
+    patterns: Vec<(Buffer, u32)>,
+    stone_vertices: Buffer,
+    stone_indices: Buffer,
+    stone_count: u32,
+    instances: Buffer,
+    pub normals: TextureView,
+    pub depth: TextureView,
+    pub contacts: TextureView,
+    pub cliffs: TextureView,
+}
+
+impl Mesh {
+    pub fn new(device: &Device, uniform: &Buffer) -> Self {
+        let texture = |format, width, height| {
+            device
+                .create_texture(&TextureDescriptor {
+                    label: None,
+                    size: Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    view_formats: &[],
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                })
+                .create_view(&Default::default())
+        };
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("cube terrain"),
+            source: ShaderSource::Wgsl(
+                concat!(include_str!("frame.wgsl"), include_str!("terrain.wgsl")).into(),
+            ),
+        });
+        let pipeline = |name: &str, shadow: bool, instanced: bool| {
+            let buffers = [
+                VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0 => Float32x4],
+                },
+                VertexBufferLayout {
+                    array_stride: 32,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: &vertex_attr_array![1 => Float32x4, 2 => Float32x4],
+                },
+            ];
+            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    buffers: &buffers[..if instanced { 2 } else { 1 }],
+                },
+                fragment: (!shadow).then_some(FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(TextureFormat::Rgba8Unorm.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: CompareFunction::Greater,
+                    stencil: Default::default(),
+                    bias: if shadow {
+                        DepthBiasState {
+                            constant: -1,
+                            slope_scale: -1.1,
+                            clamp: 0.,
+                        }
+                    } else {
+                        Default::default()
+                    },
+                }),
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            });
+            let group = device.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            });
+            Pipeline { pipeline, group }
+        };
+        let upload = |usage, contents: &[u8]| {
+            device.create_buffer_init(&util::BufferInitDescriptor {
+                label: None,
+                usage,
+                contents,
+            })
+        };
+        let stream = |size| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some("camera-relative geometry"),
+                size,
+                usage: BufferUsages::COPY_DST | BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            })
+        };
+        let patterns = (0..16)
+            .map(|mask| {
+                let data = indices(mask);
+                (
+                    upload(BufferUsages::INDEX, bytemuck::cast_slice(&data)),
+                    data.len() as u32,
+                )
+            })
+            .collect();
+        let (stones, faces) = rocks::shape();
+        Self {
+            terrain: pipeline("vs", false, false),
+            shadow: pipeline("shadow", true, false),
+            stone: pipeline("stone", false, true),
+            stone_shadow: pipeline("stone_shadow", true, true),
+            vertices: stream(SLOTS as u64 * TILE_BYTES),
+            cache: RefCell::default(),
+            patterns,
+            stone_vertices: upload(BufferUsages::VERTEX, bytemuck::cast_slice(&stones)),
+            stone_indices: upload(BufferUsages::INDEX, bytemuck::cast_slice(&faces)),
+            stone_count: faces.len() as u32,
+            instances: stream((MAX_ROCKS * 32) as u64),
+            normals: texture(TextureFormat::Rgba8Unorm, WIDTH, HEIGHT),
+            depth: texture(TextureFormat::Depth32Float, WIDTH, HEIGHT),
+            contacts: texture(TextureFormat::Depth32Float, NEAR_SIZE, NEAR_SIZE),
+            cliffs: texture(TextureFormat::Depth32Float, 2048, 2048),
+        }
+    }
+
+    pub fn draw(
+        &self,
+        encoder: &mut CommandEncoder,
+        queue: &Queue,
+        pose: Pose,
+        terrain: Option<&Surface>,
+        shadows: bool,
+        timer: Option<&QuerySet>,
+    ) {
+        let mut cache = self.cache.borrow_mut();
+        let mut instances = Vec::new();
+        let mut tiles = Vec::new();
+        let mut visible = 0;
+        let eye = pose.site.ecef(WGS84);
+        if let Some(surface) = terrain {
+            tiles.extend_from_slice(&surface.visible);
+            visible = tiles.len();
+            if shadows {
+                tiles.extend_from_slice(&surface.casters);
+            }
+
+            let fresh = cache.prepare(mesh_origin(pose.site, surface.ground), &tiles);
+            if let Some(size) = BufferSize::new(fresh.len() as u64 * TILE_BYTES) {
+                let offset = cache.slots[&fresh[0]] as u64 * TILE_BYTES;
+                let mut upload = queue
+                    .write_buffer_with(&self.vertices, offset, size)
+                    .unwrap();
+                let stream: &mut [[f32; 4]] = bytemuck::cast_slice_mut(&mut upload);
+                for (chunk, &k) in stream.as_chunks_mut::<POINTS>().0.iter_mut().zip(&fresh) {
+                    let tile = surface.tile(k);
+                    for ((out, p), &ao) in chunk.iter_mut().zip(&tile.points).zip(&tile.visibility)
+                    {
+                        *out = (*p - cache.origin).as_vec3().extend(ao).to_array();
+                    }
+                }
+            }
+            if shadows {
+                for &(k, _) in &tiles {
+                    if k.level != 20 {
+                        continue;
+                    }
+                    let tile = surface.tile(k);
+                    if tile.points[POINTS / 2].distance_squared(eye) < 25. * 25. {
+                        for rock in &tile.rocks {
+                            let p = rock.center - eye;
+                            if p.length_squared() < 15. * 15. && instances.len() < MAX_ROCKS {
+                                instances
+                                    .push([p.as_vec3().extend(rock.radius).to_array(), rock.shape]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !instances.is_empty() {
+            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        }
+        // 0 = rock/contact map, 1 = crater map, 2 = camera G-buffer.
+        let first = if shadows { 0 } else { 2 };
+        for layer in first..=2 {
+            let camera = layer == 2;
+            let target = [&self.contacts, &self.cliffs, &self.depth][layer as usize];
+            let colors = [Some(RenderPassColorAttachment {
+                view: &self.normals,
+                resolve_target: None,
+                depth_slice: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                timestamp_writes: timer.filter(|_| layer == first).map(|query_set| {
+                    RenderPassTimestampWrites {
+                        query_set,
+                        beginning_of_pass_write_index: Some(0),
+                        end_of_pass_write_index: None,
+                    }
+                }),
+                color_attachments: if camera { &colors } else { &[] },
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: target,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(0.),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            if camera {
+                self.terrain.bind(&mut pass)
+            } else {
+                self.shadow.bind(&mut pass)
+            }
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            for (i, &(k, mask)) in tiles.iter().enumerate() {
+                if camera && i >= visible {
+                    break;
+                }
+                if (layer == 0
+                    && (k.level < 17
+                        || !terrain.is_some_and(|s| s.casts_contact(k, eye, pose.sun))))
+                    || (layer == 1 && k.level < 11)
+                {
+                    continue;
+                }
+                let (indices, count) = &self.patterns[mask];
+                pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(
+                    0..*count,
+                    (cache.slots[&k] * POINTS) as i32,
+                    layer..layer + 1,
+                );
+            }
+            if layer != 1 && !instances.is_empty() {
+                if camera {
+                    self.stone.bind(&mut pass)
+                } else {
+                    self.stone_shadow.bind(&mut pass)
+                }
+                pass.set_vertex_buffer(0, self.stone_vertices.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+                pass.set_index_buffer(self.stone_indices.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..self.stone_count, 0, 0..instances.len() as u32);
+            }
+        }
+    }
+}
+
+#[test]
+fn vertex_cache_handles_reorder_capacity_and_origin() {
+    let mut cache = VertexCache::default();
+    let tiles: Vec<_> = (0..SLOTS)
+        .map(|x| {
+            (
+                Key {
+                    face: 1,
+                    level: 12,
+                    x: x as u32,
+                    y: 0,
+                },
+                0,
+            )
+        })
+        .collect();
+    let origin = mesh_origin(crate::flight::demo(0.).site, 1161.);
+    assert_eq!(cache.prepare(origin, &tiles).len(), SLOTS);
+    let mut next = vec![tiles[10], tiles[0]];
+    next[0].1 = 15;
+    assert!(cache.prepare(origin, &next).is_empty());
+    assert_eq!(cache.slots[&next[0].0], 10);
+    next[1].0.y = 1;
+    assert_eq!(cache.prepare(origin, &next).len(), 2);
+    assert_eq!(cache.slots.len(), 2);
+    assert_eq!(cache.prepare(origin + DVec3::X, &next).len(), 2);
+    assert_eq!(cache.slots[&next[0].0], 0);
+}
+
+#[test]
+fn airborne_origin_limits_uploads_and_near_ground_roundoff() {
+    let mut prev = DVec3::ZERO;
+    let mut changes = 0;
+    for h in 2000..=4000 {
+        let site = Site {
+            h: h as f64,
+            ..crate::surface::ORIGIN
+        };
+        let origin = mesh_origin(site, 1161.);
+        if prev != origin {
+            changes += 1;
+        }
+        prev = origin;
+    }
+    assert!(changes < 10);
+    for h in [1.7, 1162.7, 4050., 8850.] {
+        let site = Site {
+            h,
+            ..crate::surface::ORIGIN
+        };
+        let delta = site.ecef(WGS84) - mesh_origin(site, h - 1.7);
+        assert!(delta.abs().max_element() <= 8.);
+        assert!(delta.as_vec3().as_dvec3().distance(delta) < 1e-6);
+    }
+}

@@ -1,0 +1,26 @@
+Apple M1 · Metal · 1600×1000 · timestamps true
+soak launch to first completion 380.13 ms
+soak 120.0187s, 11272 frames, max h 400000.000 m, closure 0.000000 m
+lap 1 frame 10.520/13.493/14.342 ms, slow 0
+soak 240.0232s, 11094 frames, max h 400000.000 m, closure 0.000000 m
+lap 2 frame 10.690/13.677/14.530 ms, slow 0
+soak 360.0157s, 11104 frames, max h 400000.000 m, closure 0.000000 m
+lap 3 frame 10.644/13.696/14.530 ms, slow 0
+soak 480.0169s, 11089 frames, max h 400000.000 m, closure 0.000000 m
+lap 4 frame 10.701/13.726/14.634 ms, slow 0
+soak 600.0205s, 11113 frames, max h 400000.000 m, closure 0.000000 m
+lap 5 frame 10.678/13.693/14.641 ms, slow 0
+soak 720.0243s, 11111 frames, max h 400000.000 m, closure 0.000000 m
+lap 6 frame 10.641/13.714/14.587 ms, slow 0
+soak 840.0235s, 11085 frames, max h 400000.000 m, closure 0.000000 m
+lap 7 frame 10.709/13.712/14.574 ms, slow 0
+soak 960.0192s, 11074 frames, max h 400000.000 m, closure 0.000000 m
+lap 8 frame 10.672/13.695/14.617 ms, slow 1
+phase n CPU GPU frame (P50/P95/P99 ms) >50ms
+ground 9739 2.941/3.581/3.979 7.665/9.096/9.477 12.227/13.995/14.404 0
+up 30127 1.321/3.164/3.561 7.233/9.079/9.977 10.284/13.593/14.753 0
+cloud 5175 2.743/3.429/4.485 8.623/10.105/10.333 13.273/15.112/16.491 0
+orbit 16728 0.829/1.136/1.621 7.292/8.893/9.260 9.914/11.608/11.992 0
+down 29159 1.822/3.384/3.762 7.484/9.185/9.956 11.204/13.804/14.860 1
+rest 3189 3.020/3.576/3.848 7.835/9.323/9.573 12.410/14.089/14.454 0
+all 88942 1.383/3.356/3.707 7.430/9.127/9.875 10.657/13.681/14.544 1

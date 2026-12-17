@@ -1,0 +1,31 @@
+Apsinaut   /   M0.6
+Apple Silicon · Metal · 1600 × 1000
+
+解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
+本机构建采用 ad hoc 签名，未做 Apple 公证。请在原机或受信任的开发环境使用。
+
+前 15 秒在基拉韦厄火山口西缘步移。约 23–28 秒穿越云层，55 秒升至
+400 km，转向地平线，75 秒开始下降，115 秒回到原地。演示全程固定太阳。
+按空格暂停或继续，R 从头播放，Esc 退出。转头、移动或选机位即手动接管。
+
+1   G1 火山口        7   G2 同位置低太阳
+2   A1 10 km         3   A2 30 km
+4   O1 400 km 俯视   5   O2 400 km 日落
+6   800 km 地平线    8   大岛西岸
+T   保持当前日照，沿崖缘步行 140 秒
+
+WASD 平移，Q / E 下降和上升，方向键转头，减号 / 等号调速。
+方括号转动太阳，逗号 / 句号按 0.25 EV 减光和增光，Z / X 缩小和增大水平视场角。
+C 切换晴空，0 恢复摄影默认值，G 显示经纬网，B 切换清屏。数字机位重置摄影设置。
+P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Finder 以根目录
+启动程序，输出位于 ~/Library/Application Support/Apsinaut/runs/。
+标题栏 h 为椭球高，AGL 为相对当前地形的离地高度。海面近似取 h=0。
+
+在终端进入解压目录后可运行
+  ./Apsinaut.app/Contents/MacOS/apsinaut --tour sunset --once
+  ./Apsinaut.app/Contents/MacOS/apsinaut --tour scan --once
+  ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv
+  ./Apsinaut.app/Contents/MacOS/apsinaut --replay runs/my-flight.csv --once
+
+地形精细层缺失时自动使用基础层。云是固定天气演示，地形与影像来自不同时期。
+仅供观察和开发评审。数据来源和署名见 DATA.txt 与 manifests/，依赖见 ThirdParty.txt。

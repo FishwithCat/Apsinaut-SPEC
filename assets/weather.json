@@ -1,0 +1,13 @@
+{
+  "seed": 5102019,
+  "generator": "PCG64, scripts/weather.py",
+  "size": 1024,
+  "channels": [
+    "coverage",
+    "erosion"
+  ],
+  "source": "Procedural, fixed in ECEF",
+  "outputs": {
+    "weather.png": "56483e0b94f1c345aa0efdb08a7db313e8b62b5a2eea7509217224dea25dd9b2"
+  }
+}

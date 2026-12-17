@@ -1,0 +1,33 @@
+Apple M1 · Metal · 1600×1000 · timestamps true
+sphere h=1.7 sphere_dip=0.041856° diameter=179.916288° max_error=0.156413px
+sphere h=10000 sphere_dip=3.208115° diameter=173.583769° max_error=0.499884px
+sphere h=30000 sphere_dip=5.549375° diameter=168.901249° max_error=0.499735px
+sphere h=100000 sphere_dip=10.085857° diameter=159.828286° max_error=0.498275px
+sphere h=400000 sphere_dip=19.792597° diameter=140.414807° max_error=0.499125px
+sphere h=800000 sphere_dip=27.322189° diameter=125.355623° max_error=0.499127px
+WGS84 h=1.7 sphere_dip=0.041856° diameter=179.916288° max_error=0.158164px
+WGS84 h=10000 sphere_dip=3.208115° diameter=173.583769° max_error=0.499572px
+WGS84 h=30000 sphere_dip=5.549375° diameter=168.901249° max_error=0.499161px
+WGS84 h=100000 sphere_dip=10.085857° diameter=159.828286° max_error=0.499810px
+WGS84 h=400000 sphere_dip=19.792597° diameter=140.414807° max_error=0.499776px
+WGS84 h=800000 sphere_dip=27.322189° diameter=125.355623° max_error=0.499931px
+G1 L20 312 tiles h=1162.6999999989916
+G1 GPU p50 6.816 ms p95 9.347 ms
+G1 direct sun GPU p50 41.622 ms, RGB MAE 0.0262/255, peak 1
+G2 L20 312 tiles h=1162.6999999989916
+G2 GPU p50 7.165 ms p95 9.299 ms
+O1 L9 68 tiles h=400000
+O1 GPU p50 6.171 ms p95 8.100 ms
+O1 direct sun GPU p50 72.258 ms, RGB MAE 0.0302/255, peak 1
+O2 L6 23 tiles h=400000
+O2 GPU p50 3.093 ms p95 3.639 ms
+O2 direct sun GPU p50 7.380 ms, RGB MAE 0.0018/255, peak 4
+10km L20 141 tiles h=10000
+10km GPU p50 5.254 ms p95 7.337 ms
+30km L9 85 tiles h=30000
+30km GPU p50 5.583 ms p95 7.790 ms
+Coast bright pixels: facing 142249, opposite 0
+G2 18 cm parallax: 45905/45905, shadow pixels near 64879, far 267867
+Rim walk 561 samples, 201.065 m, largest 0.25 s step 0.386 m
+Mauna Kea L13 265 tiles
+Mesh coverage: 47 frames, 0 uncovered pixels
