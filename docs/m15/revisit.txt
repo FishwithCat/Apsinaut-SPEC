@@ -1,0 +1,11 @@
+Apple M1 · Metal · 1600×1000 · timestamps true
+rim 9678f32b -> 9678f32b L20 h=1162.6999999989916
+steppe 22c17298 -> 22c17298 L8 h=1622.993159316016
+sahara a86fbc45 -> a86fbc45 L8 h=954.6087459114673
+fuji d51bdd7c -> d51bdd7c L8 h=3341.2853404633047
+forest 3934e8bf -> 3934e8bf L8 h=61.12840443488749
+ice 4dcb8d3b -> 4dcb8d3b L8 h=2635.8473742460988
+coast 628e37b7 -> 628e37b7 L8 h=6.670651128752145
+return 9678f32b -> 9678f32b L20 h=1162.6999999989916
+APS4 cache_hits=0 requests=0 bytes=0
+terrain scheduled=787 cancelled=0 peak=32

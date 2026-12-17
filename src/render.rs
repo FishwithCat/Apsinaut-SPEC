@@ -1,4 +1,5 @@
 mod mapped;
+mod pages;
 use crate::{atmosphere, geo::*, planet::*, surface::Surface as Ground, terrain::Mesh};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -17,6 +18,7 @@ pub struct Mode {
     pub empty: bool,
     pub probe: Probe,
     pub grid: bool,
+    pub wire: bool,
     pub base_image: bool,
     pub mask: bool,
     pub ground_probe: bool,
@@ -147,6 +149,7 @@ fn color(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
 
 struct Scene {
     body: BodyDefinition,
+    pages: Option<pages::Pages>,
     surface: Pass,
     clouds: Option<(Pass, TextureView)>,
 }
@@ -254,6 +257,7 @@ impl Scene {
                 body,
                 surface: Pass::new(device, &shader, FORMAT, &bindings),
                 clouds: None,
+                pages: None,
             };
         }
         Self::mapped(
@@ -298,6 +302,10 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&DeviceDescriptor {
                 required_features: features,
+                required_limits: Limits {
+                    max_sampled_textures_per_shader_stage: 18,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await
@@ -396,6 +404,15 @@ impl Renderer {
         }
     }
 
+    pub fn imagery(&self) -> Option<pages::Status> {
+        self.scene
+            .borrow()
+            .as_ref()?
+            .pages
+            .as_ref()
+            .map(|p| p.status.clone())
+    }
+
     pub fn draw(&self, pose: Pose, mode: Mode, terrain: &Ground) {
         let body = terrain.body;
         let shape = body.shape;
@@ -404,7 +421,10 @@ impl Renderer {
         if active.as_ref().is_none_or(|s| s.body != body) {
             *active = Some(Scene::new(self, body));
         }
-        let scene = active.as_ref().unwrap();
+        let scene = active.as_mut().unwrap();
+        if let Some(pages) = &mut scene.pages {
+            pages.update(&self.queue, pose, terrain, mode.base_image)
+        }
         let [right, up, forward] = pose.camera();
         let scale = (pose.photo.hfov.to_radians() / 2.).tan();
         let state = body.state(pose);
@@ -422,9 +442,10 @@ impl Renderer {
             fixed - view.origin
         };
         let shadows = !body.analytic()
+            && !mode.wire
             && !mode.mask
             && !mode.coverage
-            && terrain.level >= 14
+            && (terrain.level >= 14 || pose.site.h - terrain.ground < crate::rocks::REACH)
             && pose.site.h - terrain.ground < 5500.;
         let x = bevy_math::DVec3::Z
             .cross(pose.sun)
@@ -439,7 +460,9 @@ impl Renderer {
             g.extend(eye.dot(g) - 1.),
             (right * scale).extend(qz),
             (up * scale).extend(mode.grid as u8 as f64),
-            forward.extend(if mode.disc_probe.is_some() {
+            forward.extend(if mode.wire {
+                5.
+            } else if mode.disc_probe.is_some() {
                 4.
             } else if mode.ground_probe {
                 3.

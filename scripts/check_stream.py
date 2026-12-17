@@ -30,13 +30,13 @@ class Snapshot(BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = self.path.split("/")[-1]
-        if self.path != f"/{VERSION}/{name}" or name not in MANIFEST["outputs"]:
+        if self.path != f"/{VERSION}/{name}" or (name not in MANIFEST["outputs"] and name != "imagery.aps4"):
             return self.send_error(404)
         m = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
         if not m:
             return self.send_error(400)
         lo, hi = map(int, m.groups())
-        assert 0 <= lo <= hi and hi-lo < 32768
+        assert 0 <= lo <= hi and hi-lo < (440000 if name == "imagery.aps4" else 32768)
         src = ASSETS / name
         with src.open("rb") as f:
             f.seek(lo)
@@ -45,6 +45,7 @@ class Snapshot(BaseHTTPRequestHandler):
         with state.lock:
             n = state.started
             state.started += 1
+            state.payload += len(data)
             fault = state.faults.pop(0) if lo and state.faults else ""
             if not lo and state.wrong_version:
                 fault = "version"
@@ -132,7 +133,7 @@ def metal(binary, out, server):
     origin = f"http://127.0.0.1:{server.server_port}"
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
-        for name in ["earth.aps4", "world.aps4", "hawaii.aps"]:
+        for name in ["earth.aps4", "world.aps4", "hawaii.aps", "hawaii.png", "coast.png", "basalt.png", "slopes.png"]:
             (tmp/name).symlink_to(ASSETS/name)
         for mode in ["cold", "warm"]:
             folder = out/mode
@@ -150,9 +151,70 @@ def metal(binary, out, server):
             assert (out/"cold/runs"/name).read_bytes() == (out/"warm/runs"/name).read_bytes(), name
 
 
+def imagery(binary, out, server):
+    """Validate decoded pixels, cut, retry, cache repair and offline policy."""
+    origin = f"http://127.0.0.1:{server.server_port}"
+    with tempfile.TemporaryDirectory(dir=out) as tmp, (out/"summary.csv").open("w") as f:
+        tmp = Path(tmp)
+        for name in ["earth.aps4","world.aps4","imagery.idx",*[f"face{i}.aps4" for i in range(6)]]:
+            (tmp/name).symlink_to(ASSETS/name)
+        cache = tmp/"cache"
+        report = csv.writer(f)
+        report.writerow(["mode","requests","range_bytes","fuji_first_ms","fuji_full_ms",
+                         "wenchang_first_ms","wenchang_full_ms","fuji_crc","wenchang_crc"])
+        def run(name, *flags, local=False, store=cache):
+            folder = out/name
+            folder.mkdir()
+            before, payload = server.started, server.payload
+            args = [binary, "--review", "atlas", "--stream-stats", "--assets", ASSETS if local else tmp,
+                    "--cache", store, *flags]
+            with (folder/"log.txt").open("w") as log:
+                subprocess.run(args,cwd=folder,stdout=log,stderr=log,check=True,timeout=150)
+            with (folder/"runs/atlas.csv").open() as rows:
+                rows = list(csv.DictReader(rows))
+            assert len(rows)==9 and rows[3]["cover"]=="Inland" and rows[4]["cover"]=="Land"
+            assert all(float(r["ground_m"]) < 0 for r in rows[3:5])
+            assert all(r["base_crc"]==r["hd_crc"] for r in rows[3:])
+            n = server.started-before
+            if local or "--offline" in flags or "--remote" not in flags:
+                assert n==0
+            print(name,n,server.payload-payload,rows[0]["source"],flush=True)
+            report.writerow([name,n,server.payload-payload,*[r[k] for r in rows[:2] for k in ("first_ms","full_ms")],
+                             *[r["hd_crc"] for r in rows[:2]]])
+            f.flush()
+            return rows
+
+        def signature(rows):
+            return [(r["cut_crc"],r["mesh_crc"],r["base_crc"],r["hd_crc"]) for r in rows]
+
+        remote = ["--remote",origin]
+        full = run("installed",*remote,local=True)
+        assert all(r["ready"]==r["wanted"]=="85" and r["base_crc"]!=r["hd_crc"] for r in full[:3])
+        assert signature(full)[0]==signature(full)[2]
+        base = run("empty","--offline",*remote)
+        assert all(r["hd_crc"]==r["base_crc"] for r in base)
+        assert [s[:3] for s in signature(base)]==[s[:3] for s in signature(full)]
+        assert signature(run("cold",*remote))==signature(full)
+        assert server.started==171
+        assert signature(run("warm",*remote))==signature(full) and server.started==171
+        assert signature(run("offline",*remote,"--offline"))==signature(full)
+        assert signature(run("default"))==signature(full)
+        bad=max(cache.rglob("*.block"),key=lambda p:p.stat().st_size)
+        bad.write_bytes(bytes(bad.stat().st_size))
+        assert signature(run("repair",*remote))==signature(full) and server.started==173
+        # Reject the first root three times. Wenchang and the subsequent
+        # revisit to Fuji use the recovered provider in the same process.
+        server.faults=["full","truncate","crc","503"]
+        fault=run("fault",*remote,store=tmp/"fault")
+        assert not server.faults and fault[0]["failed"]=="1"
+        assert signature(fault)[0]==signature(base)[0]
+        assert signature(fault)[1:]==signature(full)[1:]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out",type=Path)
+    parser.add_argument("--imagery",action="store_true",help="compare installed and streamed colour pages on Metal")
     parser.add_argument("--metal", action="store_true", help="render cold and warm verification routes")
     parser.add_argument("--binary",type=Path,default=ROOT/"target/release/apsinaut")
     args = parser.parse_args()
@@ -161,10 +223,11 @@ def main():
         server.lock = threading.Lock()
         server.wrong_version = False
         server.started, server.done, server.faults, server.injected = 0, [], [], []
+        server.payload = 0
         thread = threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
-            run = metal if args.metal else verify
+            run = imagery if args.imagery else metal if args.metal else verify
             run(args.binary.resolve(), args.out, server)
         finally:
             server.shutdown()

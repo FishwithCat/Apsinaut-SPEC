@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-18",
+  "version": 2026121801,
+  "sources": "See tiles.json (world.tif, egm08.tif) and water.json",
+  "crs": "WGS84 geodetic cube, signed ellipsoidal decimetres",
+  "processing": "ETOPO 2022 60 arcsec and EGM2008, same pipeline as APS4 without GLO-30 or 3DEP. Replace changed L0-8 tiles only.",
+  "tiles": 27,
+  "outputs": {
+    "base_surface.bin": "88990c967e80378b07911755f3c10d6e8494e37de7ab92556bab17a7f843f50c"
+  }
+}

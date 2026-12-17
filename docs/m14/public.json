@@ -1,0 +1,16 @@
+[
+  {
+    "area": "Fuji",
+    "requests": 4,
+    "bytes": 24881852,
+    "usable_s": 7.182,
+    "pack_s": 8.226
+  },
+  {
+    "area": "Wenchang",
+    "requests": 8,
+    "bytes": 19953079,
+    "usable_s": 8.484,
+    "pack_s": 9.71
+  }
+]

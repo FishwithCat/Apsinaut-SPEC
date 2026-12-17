@@ -8,6 +8,8 @@ mod capture;
 mod earth;
 mod flight;
 mod geo;
+mod imagery;
+mod landcover;
 mod navigation;
 mod planet;
 mod relief;
@@ -22,12 +24,13 @@ mod tiles;
 mod verify;
 mod verify_disc;
 mod viewer;
+mod water;
 
 const USAGE: &str =
     "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
-apsinaut --review views|bench|movie|errors|ablate|reference
+apsinaut --review ground|ground-movie|pack|atlas|views|bench|movie|errors|ablate|reference
 apsinaut --verify | --verify-switches | --verify-stream
 apsinaut --tour sunset|scan [--once]
 apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
@@ -35,7 +38,7 @@ apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdou
 9 sunlit globe, H fit globe, drag rotate, scroll/pinch zoom, double-click to land
 right-click lock, L toggle center lock, U unlock, V level view, J enter latitude,longitude, F light this side
 Tab next body, WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
-comma/period exposure, Z/X field of view, C clear sky, I toggle regional imagery, 0 reset photo settings
+comma/period exposure, Z/X field of view, C clear sky, I toggle imagery, M terrain mesh, 0 reset photo settings
 1-8 presets (7 low sun, 8 coast), T rim walk, Space pause/resume, R restart, G grid, B clear, P capture, Esc quit";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -171,15 +174,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // first contact mesh. A globe, jump or remote view starts on roots.
     options.warm_start = options.interactive && start.is_none() && options.remote.is_none();
     stream::STATS.store(options.stats, std::sync::atomic::Ordering::Relaxed);
-    let detail = detail.then(|| options.assets.join("detail.tiles"));
-    earth::OPTIONS.set(options).ok().expect("launch options");
-    if let Some(path) = &detail
-        && imagery
+    // An absent installed pack falls back to global terrain. A flat
+    // mirror or cache-only layout is still supported for streaming.
+    let pack = options.assets.join("packs/hawaii");
+    if options.assets.join("packs").is_dir()
+        && !pack.join("detail.aps4").is_file()
+        && options.remote.is_none()
     {
-        earth::REGION
-            .set(path.with_file_name("hawaii.aps"))
-            .unwrap();
+        detail = false;
     }
+    options.regional = detail;
+    options.imagery = imagery;
+    let detail = detail.then(|| options.region_dir().join("detail.tiles"));
+    earth::OPTIONS.set(options).ok().expect("launch options");
     if let Some(name) = review {
         if body != bodies::EARTH {
             return Err(USAGE.into());

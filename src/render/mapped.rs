@@ -102,10 +102,20 @@ impl Scene {
         } else {
             map(crate::earth::WORLD, FORMAT, 1)
         };
-        let island = map(crate::earth::HAWAII, FORMAT, 1);
-        let basalt = map(crate::earth::BASALT, TextureFormat::Rgba8Unorm, 11);
-        let coast = map(crate::earth::COAST, TextureFormat::R8Unorm, 5);
-        let slopes = map(crate::earth::SLOPES, TextureFormat::Rgba8Unorm, 5);
+        let maps = options.regional_maps();
+        let [island, basalt, coast, slopes] = if let Some([island, basalt, coast, slopes]) = &maps {
+            [
+                map(island, FORMAT, 1),
+                map(basalt, TextureFormat::Rgba8Unorm, 11),
+                map(coast, TextureFormat::R8Unorm, 5),
+                map(slopes, TextureFormat::Rgba8Unorm, 5),
+            ]
+        } else {
+            std::array::from_fn(|_| {
+                renderer.texture_map(1, 1, TextureFormat::Rgba8Unorm, 1, &[0; 4])
+            })
+        };
+        let grain = map(crate::earth::GRAIN, TextureFormat::Rgba8Unorm, 11);
         let waves = map(crate::earth::WAVES, TextureFormat::Rg8Unorm, 10);
         let repeat = device.create_sampler(&SamplerDescriptor {
             address_mode_u: AddressMode::Repeat,
@@ -139,9 +149,9 @@ impl Scene {
                 crate::earth::BILLOWS,
             )
             .create_view(&Default::default());
-        let [patch, aspect] = crate::earth::REGION
-            .get()
-            .and_then(|path| match region(renderer, path) {
+        let [patch, aspect] = (options.regional && options.imagery)
+            .then(|| options.region_dir().join("hawaii.aps"))
+            .and_then(|path| match region(renderer, &path) {
                 Ok(maps) => Some(maps),
                 Err(e) => {
                     eprintln!("{}: {e}, using base imagery", path.display());
@@ -200,11 +210,30 @@ impl Scene {
                 BindingResource::TextureView(&volume),
             ],
         );
+        let pages = pages::Pages::new(
+            renderer,
+            body.layer.version,
+            patch.texture().width() > 1,
+            maps.is_some(),
+        );
+        let atlas = pages.atlas.create_view(&Default::default());
+        let mask = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("land and water"),
+            contents: bytemuck::cast_slice(&body.hydrography().expect("mapped hydrography").words),
+            usage: BufferUsages::STORAGE,
+        });
+        let landcover = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("land cover weights"),
+            contents: bytemuck::cast_slice(&crate::earth::landcover().0),
+            usage: BufferUsages::STORAGE,
+        });
         let scene = Pass::new(
             device,
             &[
                 shader,
                 include_str!("../weather.wgsl"),
+                include_str!("pages.wgsl"),
+                include_str!("../ground.wgsl"),
                 include_str!("../earth.wgsl"),
             ]
             .concat(),
@@ -231,12 +260,18 @@ impl Scene {
                 BindingResource::TextureView(&patch),
                 BindingResource::TextureView(&aspect),
                 BindingResource::Sampler(&oblique),
+                BindingResource::TextureView(&atlas),
+                pages.table.as_entire_binding(),
+                mask.as_entire_binding(),
+                landcover.as_entire_binding(),
+                BindingResource::TextureView(&grain),
             ],
         );
 
         Self {
             body,
             surface: scene,
+            pages: Some(pages),
             clouds: Some((clouds, layer)),
         }
     }

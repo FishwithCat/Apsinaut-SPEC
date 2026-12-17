@@ -1,0 +1,9 @@
+mode,requests,range_bytes,fuji_first_ms,fuji_full_ms,wenchang_first_ms,wenchang_full_ms,fuji_crc,wenchang_crc
+installed,0,0,35.96,479.58,37.08,502.28,6465f701,84bd1c3d
+empty,0,0,0.00,33.46,0.00,40.84,c29b44fc,4bdd6b45
+cold,171,30989567,34.57,475.10,39.69,529.96,6465f701,84bd1c3d
+warm,0,0,34.61,475.38,38.42,516.32,6465f701,84bd1c3d
+offline,0,0,37.31,486.33,39.87,517.22,6465f701,84bd1c3d
+default,0,0,37.44,493.46,38.29,520.65,6465f701,84bd1c3d
+repair,2,310837,34.75,484.63,41.11,526.32,6465f701,84bd1c3d
+fault,175,31880799,0.00,682.86,266.18,738.51,c29b44fc,84bd1c3d

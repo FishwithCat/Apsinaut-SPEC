@@ -126,13 +126,12 @@ pub fn indices(mask: usize) -> Vec<u32> {
 
 #[derive(Clone)]
 pub struct Tile {
-    pub rocks: Vec<crate::rocks::Rock>,
     pub points: Box<[DVec3]>,
     pub visibility: Box<[f32]>,
 }
 
 impl Tile {
-    pub fn build(points: Vec<DVec3>, key: Key, scatter: bool) -> Self {
+    pub fn build(points: Vec<DVec3>, key: Key) -> Self {
         let mut visibility = vec![1.; POINTS];
         if key.level >= 14 {
             for i in 0..POINTS {
@@ -155,11 +154,6 @@ impl Tile {
             }
         }
         Self {
-            rocks: if scatter {
-                crate::rocks::scatter(&points, key.x, key.y)
-            } else {
-                Vec::new()
-            },
             points: points.into_boxed_slice(),
             visibility: visibility.into_boxed_slice(),
         }

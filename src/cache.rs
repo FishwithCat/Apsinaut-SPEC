@@ -28,6 +28,24 @@ pub struct Cache {
     index: OnceLock<Mutex<Index>>,
 }
 impl Cache {
+    // Terrain and imagery must evict against the same quota and pin set.
+    pub fn shared(options: &crate::earth::Options) -> Arc<Self> {
+        static STORES: OnceLock<Mutex<Vec<Weak<Cache>>>> = OnceLock::new();
+        let mut stores = STORES.get_or_init(Default::default).lock().unwrap();
+        stores.retain(|s| s.strong_count() > 0);
+        let dir = options.cache.join("aps4");
+        if let Some(cache) = stores
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|s| s.dir == dir && s.limit == options.limit)
+        {
+            return cache;
+        }
+        let cache = Arc::new(Self::new(dir, options.limit));
+        stores.push(Arc::downgrade(&cache));
+        cache
+    }
+
     pub fn new(dir: PathBuf, limit: u64) -> Self {
         Self {
             dir,

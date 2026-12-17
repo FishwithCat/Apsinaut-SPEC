@@ -1,0 +1,10 @@
+site,latitude,longitude,height_m,ground_m,cover,level,tiles,cut_crc,ready,wanted,failed,first_ms,full_ms,source,base_crc,hd_crc,mesh_crc
+fuji,35.3606,138.7274,12000,3339.5853,Land,8,19,b4e4fe8e,0,85,1,0.00,779.46,BMNG · 15 km,c29b44fc,c29b44fc,b6e008c6
+wenchang,19.614,110.951,12000,4.9707,Land,8,6,94e87095,85,85,0,253.64,719.44,S2 2021 · 10 m · mirror,4bdd6b45,84bd1c3d,7179349b
+return,35.3606,138.7274,12000,3339.5853,Land,8,19,b4e4fe8e,85,85,0,36.03,499.52,S2 2021 · 10 m · mirror,c29b44fc,6465f701,b6e008c6
+dead-sea,31.5,35.5,12000,-418.4214,Inland,8,9,1a108fb0,0,0,0,0.00,21.67,BMNG · 15 km,15bd30e4,15bd30e4,6e12cd0a
+jericho,31.86,35.46,5000,-234.2458,Land,8,9,4ad56091,0,0,0,0.00,22.08,BMNG · 15 km,bd5d9687,bd5d9687,9aeab376
+everest,27.9881,86.925,16000,7976.4837,Land,8,4,1008bc9e,0,0,0,0.00,12.12,BMNG · 15 km,f2529205,f2529205,87c7d65f
+sahara,23,12,10000,847.1400,Land,8,4,6e26d52d,0,0,0,0.00,19.19,BMNG · 15 km,2dafed0c,2dafed0c,c6365fb7
+amazon,-3,-60,10000,50.2411,Land,8,4,17d093ff,0,0,0,0.00,18.93,BMNG · 15 km,58419273,58419273,24ad2953
+antarctica,-88,0,10000,2634.1474,Land,8,2,e0811b6a,0,0,0,0.00,16.55,BMNG · 15 km,0e16818f,0e16818f,d6d2b767

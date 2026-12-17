@@ -1,4 +1,4 @@
-Apsinaut   /   M1.3
+Apsinaut   /   M1.5
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -16,7 +16,8 @@ Apple Silicon · Metal · 1600 × 1000
 V 解除锁定并平视。F 将太阳移到当前地点正上方，便于观察背光面。
 J 在标题栏输入纬度,经度（十进制度，南纬和西经用负号），回车跳到当地
 400 km 并下降。试试 35.3606,138.7274 或 19.614,110.951。Esc 取消输入。
-全球离线地形已到 L8，配有分级底图。夏威夷以外贴地俯视可能接近纯色，按 V 观察地平线。
+全球离线地形已到 L8，配有分级底图。按 V 观察地平线。试试蒙古草原 47.4,106.5 和撒哈拉 23.2,12.2。
+近处岩石、草簇、沙纹和积雪为程序化细节，不参与地形碰撞。
 
 1   G1 火山口        7   G2 同位置低太阳
 2   A1 10 km         3   A2 30 km
@@ -26,7 +27,10 @@ T   保持当前日照，沿崖缘步行 140 秒
 
 WASD 平移，Q / E 下降和上升，方向键转头，减号 / 等号调速。
 方括号转动太阳，逗号 / 句号按 0.25 EV 减光和增光，Z / X 缩小和增大水平视场角。
-I 切换夏威夷区域影像及坡向，Tab 切换地球和干燥测试星体。
+I 切换区域影像与夏威夷坡向。M 显示地形网格。Tab 切换地球和干燥测试星体。
+在富士山或文昌上空用滚轮停止下降，按 F 照亮当地。标题栏标注脚下影像来源、
+标称分辨率和已就绪页数。S2 为 2021 年合成影像，BMNG 为 2004 年底图。
+死海北部 31.5,35.5 为内陆水面，31.86,35.46 为低于海平面的陆地。
 C 切换晴空，0 恢复摄影默认值，G 显示经纬网，B 切换清屏。数字机位重置摄影设置。
 P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Finder 以根目录
 启动程序，输出位于 ~/Library/Application Support/Apsinaut/runs/。
@@ -40,11 +44,14 @@ P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Fin
   ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv
   ./Apsinaut.app/Contents/MacOS/apsinaut --replay runs/my-flight.csv --once
 
---no-imagery 仅停用区域影像包，--no-detail 同时关闭夏威夷 L10 以上地形。
+--no-imagery 关闭高清影像，保留地形和材质。--no-detail 停用夏威夷增强包，
+保留富士山和文昌影像。请勿手动修改已签名的应用。夏威夷独立包解压后，
+可将 packs 放到与 earth.aps4 同级的外部资源目录，用 --assets 选择。
+用 --replay 指定 packs/hawaii/routes/rim-walk.csv 可重放西缘步行。
 默认使用本地包。--offline 禁止网络访问，仍可读取已校验的缓存。缺包自动回退。
 --aps3 切回旧地形及底图。--stream-stats 在退出时输出请求、缓存和取消统计。
 --assets DIR 指向独立资源目录。--remote URL 仅用于匹配版本的 APS4 镜像，
-镜像须提供 20261218/face0.aps4 等分面文件及 detail.aps4，支持 HTTP Range。
+镜像须提供 2026121801/face0.aps4 等分面文件、detail.aps4 及 imagery.aps4，支持 HTTP Range。
 --cache DIR 指定缓存位置，--cache-mib N 设置 0 到 10240 MiB，默认 5120。
 0 停用磁盘缓存。缓存不可写时仍能浏览。
 云是固定天气演示，地形与影像来自不同时期。

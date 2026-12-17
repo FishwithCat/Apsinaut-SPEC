@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>地面机位对照 · Apsinaut M1.5</title>
+<style>
+*{box-sizing:border-box}
+body{font:15px/1.6 system-ui,sans-serif;background:#101617;color:#e7edea;margin:0 auto;padding:2.2rem 4vw;max-width:1480px}
+header,nav,footer{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+h1{font-size:clamp(24px,3vw,38px);font-weight:600;letter-spacing:.02em;margin:0}
+small{color:#a4b4ad;letter-spacing:.11em}
+nav{margin:1rem 0}
+button{font:inherit;border:1px solid #46544e;border-radius:5px;background:none;color:inherit;padding:5px 14px;cursor:pointer}
+button[aria-pressed=true]{color:#10201a;background:#bcdec5;border-color:#bcdec5}
+figure{position:relative;aspect-ratio:8/5;margin:0;overflow:hidden;background:#1f2928;--split:42%}
+img,input,figure:after{position:absolute;inset:0;width:100%;height:100%;margin:0}
+#old{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure:after{content:"";left:var(--split);width:2px;background:#fff9;pointer-events:none}
+input{opacity:0;cursor:ew-resize}
+figure:focus-within{outline:2px solid #bcdec5}
+span{position:absolute;top:1rem;padding:.3em .65em;border-radius:3px;background:#111b;font:14px monospace;pointer-events:none}
+#left{left:1rem}#right{right:1rem}
+footer{margin-top:1rem}a{color:#bcdec5;text-underline-offset:4px}
+p{color:#c4cec8;margin:.5rem 0}
+</style>
+<header><h1>地面机位对照</h1><small>APSINAUT　/　M1.4 → M1.5</small></header>
+<nav aria-label="地点"></nav>
+<figure>
+<img id="current" alt="M1.5 默认实时画面"><img id="old" alt="M1.4 默认实时画面">
+<span id="left">M1.4</span><span id="right">M1.5</span>
+<input aria-label="拖动或按左右方向键比较画面" type="range" min="0" max="100" value="42">
+</figure>
+<footer><strong id="caption"></strong><div><a id="before">旧版原图</a>　<a id="after">新版原图</a>　<a id="track">回放轨迹</a></div></footer>
+<p id="source"></p>
+<p>拖动画面或选中后用方向键移动分界线。两侧均为离地 1.7 m、1600 × 1000、60° 水平视场角、0 EV，保留默认云层。石块、草簇、纹理与积雪为程序化表现。</p>
+<p>分类来自 <a href="https://doi.org/10.5281/zenodo.7254221">WorldCover 2021 v200</a> 的局部切片，缺测处用 Blue Marble 颜色估算。© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+<script>
+const sites=[
+ ["rim","火山口","基拉韦厄西缘 · 19.4033° N 155.2924° W","USGS 3DEP 2019 测量与 GLO-30，Sentinel-2 年度合成。玄武岩为程序化材质。"],
+ ["steppe","草原","蒙古 · 47.4° N 106.5° E","WorldCover 草地。比较草簇、地面投影和远处色块。"],
+ ["sahara","沙地","撒哈拉 · 23.2° N 12.2° E","WorldCover 裸地。根据颜色、坡度和高度推断沙地。"],
+ ["fuji","雪坡","富士山 · 35.3606° N 138.7274° E","Sentinel-2 年度合成。积雪按高度和坡度估算。"],
+ ["forest","植被","亚马孙 · 2.8° S 60.2° W","WorldCover 树木覆盖。仅绘制近地植被。"],
+ ["ice","冰原","南极 · 88° S 0°","超出 WorldCover 切片，回退全球底图。"],
+ ["coast","沿海","文昌 · 19.614° N 110.951° E","Sentinel-2 年度合成与独立水体掩码。沿海陆地，中心分类为建成区。"]
+]
+const $=s=>document.querySelector(s)
+function choose([id,label,title,source]){
+  document.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.textContent===label))
+  $("#current").src=$("#after").href=id+".png"
+  $("#old").src=$("#before").href="old-"+id+".png"
+  $("#track").href=id+".csv"
+  $("#caption").textContent=title
+  $("#source").textContent=(id==="rim"?"":"ETOPO 2022 60″ 高程与 Blue Marble 全球底图。")+source
+}
+for(const site of sites){
+  const b=document.createElement("button")
+  b.textContent=site[1]
+  b.onclick=()=>choose(site)
+  $("nav").append(b)
+}
+$("input").oninput=e=>$("figure").style.setProperty("--split",e.target.value+"%")
+choose(sites[0])
+</script>
+</html>

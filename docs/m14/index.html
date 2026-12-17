@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apsinaut · 富士山与文昌 · 影像和网格</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d131c;color:#eef5ff;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1664px;margin:auto;padding:24px 32px 36px}
+header,nav,.legend{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{margin:0;font-size:clamp(21px,3vw,31px);font-weight:600;letter-spacing:.015em}
+a{color:#9fd3ff;text-underline-offset:4px}
+header a{margin-left:14px}
+small,p{color:#afc1d5}
+nav{margin:18px 0 14px}
+#views{display:flex;gap:5px;flex-wrap:wrap}
+button,select{color:inherit;background:#182333;border:1px solid #324054;border-radius:7px;padding:9px 13px;font:inherit}
+button,select,input{cursor:pointer}
+button[aria-pressed=true]{background:#bddffc;color:#0b1624;border-color:#bddffc}
+button:hover,select:hover{border-color:#99bedf}
+:focus-visible{outline:3px solid #fdd582;outline-offset:2px}
+.stage{margin:auto;position:relative;aspect-ratio:8/5;background:#06090e;width:100%;max-width:min(1600px,calc(160vh - 432px));min-width:min(640px,100%);--pos:50%;isolation:isolate}
+.stage img,.stage input{position:absolute;inset:0;width:100%;height:100%;margin:0}
+#left{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.stage input{appearance:none;opacity:0;cursor:ew-resize}
+.stage input::-webkit-slider-thumb{appearance:none;width:1px;height:100%}
+.stage input::-moz-range-thumb{width:1px;height:100%}
+.stage:focus-within{outline:2px solid #fdd582}
+.bar{position:absolute;left:var(--pos);width:2px;background:#fff;top:0;bottom:0;box-shadow:0 0 5px #0007;pointer-events:none;transform:translateX(-50%)}
+.bar b{white-space:nowrap;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px;letter-spacing:.1em;background:#121d2cbf;padding:4px 10px 6px;border-radius:20px;border:1px solid #fff}
+.legend{padding:11px 0}
+.legend a{font-weight:550}
+p{margin:4px 0}
+#note{color:#dae4f1}
+@media(max-width:740px){main{padding:14px}header a{margin:0 14px 0 0}button,select{font-size:14px;padding:7px 9px}.legend small{display:none}}
+</style>
+<main>
+<header>
+<div><small>APSINAUT　/　M1.4　　1600 × 1000　·　60°　·　0 EV</small>
+<h1>富士山与文昌 · 影像和网格</h1></div>
+<div><a href="atlas.csv">机位与高程</a><a href="imagery.csv">缓存实测</a></div>
+</header>
+<nav>
+<div id="views" aria-label="选择机位"></div>
+<select id="compare" aria-label="对照方式"></select>
+</nav>
+<div class="stage">
+<img id="right" alt="">
+<img id="left" alt="">
+<div class="bar" aria-hidden="true"><b>‹ ›</b></div>
+<input id="split" type="range" min="0" max="100" value="50" aria-label="左图显示百分比">
+</div>
+<div class="legend">
+<a id="l" target="_blank"></a>
+<small>拖动分界线或使用方向键 · 点击图名查看原尺寸</small>
+<a id="r" target="_blank"></a>
+</div>
+<p id="note"></p>
+
+<p>左右两侧的相机、日照、云层与 L8 地形一致。影像取自 2021 年 Sentinel-2 年度合成，标称约 10 m。地形使用 60″ ETOPO 2022。</p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const shots = [
+  ['fuji','富士山','35.3606° N　138.7274° E　·　椭球高 12 km　·　19 块地形。观察积雪、火山口与林线，山坡上的三角形明暗来自粗地形法线。'],
+  ['wenchang','文昌','19.614° N　110.951° E　·　椭球高 12 km　·　6 块地形。观察云隙下的海岸、池塘与道路。水面分类独立于影像开关。']
+];
+const choices = [
+  ['基础影像与高清影像','base','hd'],
+  ['地形网格与高清影像','mesh','hd'],
+  ['地形网格与基础影像','mesh','base']
+];
+const labels = {base:'Blue Marble · 2004', hd:'Sentinel-2 · 2021', mesh:'地形网格 · 诊断视图'};
+const selector=el('compare');
+selector.replaceChildren(...choices.map(([name],i)=>new Option(name,i)));
+let active=0;
+function render(){
+  const [id,,note]=shots[active];
+  const [,a,b]=choices[selector.value];
+  for(const [side,key] of [['left',a],['right',b]]){
+    const link=el(side[0]), img=el(side);
+    img.src=link.href=id+'-'+key+'.png';
+    img.alt=link.textContent=labels[key]+' ↗';
+  }
+  el('note').textContent=note;
+}
+function choose(index){
+  active=index;
+  [...el('views').children].forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
+  render();
+}
+shots.forEach(([,label],index)=>{
+  const b=document.createElement('button');
+  b.textContent=label;
+  b.onclick=()=>choose(index);
+  el('views').append(b);
+});
+selector.onchange=render;
+el('split').oninput=e=>e.target.parentElement.style.setProperty('--pos',e.target.value+'%');
+choose(0);
+</script>
+</html>

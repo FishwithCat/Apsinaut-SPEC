@@ -1,0 +1,90 @@
+{
+  "areas": [
+    {
+      "latitude": 35.3606,
+      "longitude": 138.7274,
+      "name": "Fuji",
+      "nodata": 0,
+      "north": 35.44591666666667,
+      "source_m": 10,
+      "span": 0.17066666666666666,
+      "west": 138.64208333333335,
+      "zero_confidence": 18
+    },
+    {
+      "latitude": 19.614,
+      "longitude": 110.951,
+      "name": "Wenchang",
+      "nodata": 179612,
+      "north": 19.69933333333333,
+      "source_m": 10,
+      "span": 0.17066666666666666,
+      "west": 110.86566666666664,
+      "zero_confidence": 180224
+    }
+  ],
+  "crs": "EPSG:4326 pixel areas, 1/12000 degree, no heights",
+  "date": "2026-12-18",
+  "outputs": {
+    "imagery.aps4": "cefbdb6f407c6fa43e3c62a721394e3aee9b08b34ce771186b34aed2e029beb2",
+    "imagery.idx": "7bf2a9ec301e276e0b265c0bdab66d10748e16633978d99898c6409204dd6b04"
+  },
+  "processing": "2021 Sentinel-2 RGBNIR annual composite, haze offset and linear reflectance x4, premultiplied NIR confidence, any zero missing. Four quadtree levels, 256 px + 16 px aprons, 3 mips.",
+  "sources": {
+    "N19E110": {
+      "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+      "bands": "Band 1: B04 (Red), Band 2: B03 (Green), Band 3: B02 (Blue), Band 4: B08 (Infrared)",
+      "etag": "fc71f5c9277e2a7728ccfeccad64528d-67",
+      "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+      "period": [
+        "2021-01-01T00:00:00Z",
+        "2021-12-31T23:59:59Z"
+      ],
+      "ranges": {
+        "0-65536": "2d94ee23572dfa99f0a7de2aae8b59880cc0dd5477e073ff8270813f47626a2f",
+        "324004407-329907386": "e8acbaef8a3b88536cc03c9270b751dc14574a9d63293497675e095e0139f219",
+        "362238458-367853440": "c5498cfc62645c7cd55d41c22661cdd9dca76b6972dd767e1d7d4d3e3e8f14f7",
+        "400641943-404511233": "e49d9986a9d9f99132cfc2cabb0fc4a39b379f7f84e65a961069de9a4445e076"
+      },
+      "size": 560607788,
+      "url": "https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com/rgbnir/2021/N19/ESA_WorldCover_10m_2021_v200_N19E110_S2RGBNIR.tif"
+    },
+    "N19E111": {
+      "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+      "bands": "Band 1: B04 (Red), Band 2: B03 (Green), Band 3: B02 (Blue), Band 4: B08 (Infrared)",
+      "etag": "cf260c41726b483d4696ffc836b255d7-4",
+      "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+      "period": [
+        "2021-01-01T00:00:00Z",
+        "2021-12-31T23:59:59Z"
+      ],
+      "ranges": {
+        "0-65536": "1610a95f6cdbea08909e06880f9b38937d9f7504e7e775ca316fcf4751ca2933",
+        "20680187-23321868": "d72003105f8b838c6da816902fda18e055f205d745b1e79b2824a123d4e3709c",
+        "23759884-25261951": "c81100f83dbf913d4abf94e884e2a9a55c906a31cf863222fa5d4537eabf94ef",
+        "25509160-25800168": "968b6031e49658a2bd50e6b235fa86cefe3ff9ee043f68d54af66b1c59ce4a95"
+      },
+      "size": 26505336,
+      "url": "https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com/rgbnir/2021/N19/ESA_WorldCover_10m_2021_v200_N19E111_S2RGBNIR.tif"
+    },
+    "N35E138": {
+      "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+      "bands": "Band 1: B04 (Red), Band 2: B03 (Green), Band 3: B02 (Blue), Band 4: B08 (Infrared)",
+      "etag": "0d2738efde38ac07aac0c59ed71d753d-73",
+      "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+      "period": [
+        "2021-01-01T00:00:00Z",
+        "2021-12-31T23:59:59Z"
+      ],
+      "ranges": {
+        "0-65536": "3a54e9abfec0a08ad10a44f203d456946b3e7924598b142580a37e2846ba2522",
+        "435815132-444104171": "49d84e297be1da1b0119eaf94636fbddad7ae94faf6d44e83f2636ea4e2101c8",
+        "471253153-479228000": "cf3c99e4082094b6edb5059cebf0935ab955af3ca26b41ae6760332c443532e9",
+        "506816528-515368958": "5f8eb8e4914d80d72bbd1a54de8d1d0f4e506e70cb019be85d8ec02aaac67f23"
+      },
+      "size": 605980124,
+      "url": "https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com/rgbnir/2021/N35/ESA_WorldCover_10m_2021_v200_N35E138_S2RGBNIR.tif"
+    }
+  },
+  "version": 2026121801
+}

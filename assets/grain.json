@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-18",
+  "source": "Procedural PCG64 seed 15122026",
+  "license": "MIT",
+  "processing": "Periodic linear 4 m RGBA grass blades, fractured stone, ripples, patch noise. Body-fixed, no vertical datum.",
+  "outputs": {
+    "grain.png": "d496e589ad7ca044b57009784ce973d744cae6c4424e03b53dfca7c582fd1071"
+  }
+}

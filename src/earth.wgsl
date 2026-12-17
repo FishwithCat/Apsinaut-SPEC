@@ -157,13 +157,13 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     let a = dot(ray,qr);
     let b = -dot(ray,f.g_c.xyz);
     let d = discriminant(ray,a,b);
-    let hit = b>0. && d>=0.;
+    let reference = b>0. && d>=0. && f.g_c.w>=0.;
     if f.forward_mask.w>1.5 && f.forward_mask.w<2.5 {
         // Read mesh coverage before analytic sea compositing.
         return vec4f(vec3f(select(0.,1.,textureLoad(depth,vec2i(pixel.xy),0)>0.)),1.);
     }
     if f.forward_mask.w==1. {
-        return vec4f(vec3f(select(0.,1.,hit)),1.);
+        return vec4f(vec3f(select(0.,1.,reference)),1.);
     }
     let sun = f.sun.xyz;
     let separation = length(ray-sun);
@@ -171,8 +171,18 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     var source = vec3f(1.,0.92,0.78)*(disc*36.+0.42*exp(-separation*56.));
     let z = textureLoad(depth,vec2i(pixel.xy),0);
     let mesh_t = NEAR/(max(z,1e-12)*dot(ray,f.forward_mask.xyz)*f.sun.w);
-    let sea_t = select(0., f.g_c.w/max(b+sqrt(max(0.,d)),1e-8),hit);
-    let ground = z>0. && (!hit || mesh_t<sea_t);
+    let sea_t = select(0., f.g_c.w/max(b+sqrt(max(0.,d)),1e-8),reference);
+    var hit = false;
+    if reference && (z==0. || mesh_t>=sea_t) {
+        hit = cover_code(coordinates_at(f.g_c.xyz+sea_t*qr))==1u;
+    }
+    // A coarse chord can stop just inside the limb. Fill only uncovered
+    // reference pixels with the base surface, never clip a signed mesh.
+    hit = hit || (reference && z==0.);
+    let ground = z>0. && !hit;
+    if f.forward_mask.w==5. {
+        return vec4f(textureLoad(relief,vec2i(pixel.xy),0).rgb,1.);
+    }
     if f.forward_mask.w==3. {
         // Stone ID, direct shadow and reciprocal forward distance (sRGB).
         if !ground {return vec4f(0.,0.,0.,1.);}
@@ -194,12 +204,16 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     }
     let normal = f.g_c.xyz+t*qr;
     let n = normalize(normal);
-    let deg = vec2f(atan2(n.y,n.x),asin(clamp(n.z,-1.,1.))) * 57.29578;
+    let deg = coordinates_at(normal);
     let width = max(fwidth(deg),vec2f(1e-6));
     let dz = fwidth(z);
     let ortho_uv = (deg-vec2f(-155.512,19.872))/vec2f(.512,-.512);
-    let du = dpdx(ortho_uv);
-    let dv = dpdy(ortho_uv);
+    var dx = dpdx(deg);
+    var dy = dpdy(deg);
+    dx.x -= round(dx.x/360.)*360.;
+    dy.x -= round(dy.x/360.)*360.;
+    let du = dx/vec2f(.512,-.512);
+    let dv = dy/vec2f(.512,-.512);
     if hit || ground {
         let q = f.g_c.w+t*(a*t-2.*b);
         let h = max(0.,q*0.5*f.sun.w);
@@ -216,23 +230,32 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             map = mix(other,map,0.5+seam);
         }
         let local = (deg-vec2f(-158.,22.))/vec2f(6.,-5.);
-        if all(local>vec2f(0.)) && all(local<vec2f(1.)) {
-            map = textureSampleLevel(islands,linear_sampler,local,0.);
+        let regional=textureDimensions(islands).x>1u;
+        if regional && all(local>vec2f(0.)) && all(local<vec2f(1.)) {
+            let border=min(local,1.-local);
+            map = mix(map,textureSampleLevel(islands,linear_sampler,local,0.),smoothstep(0.,.05,min(border.x,border.y)));
         }
         let dist = t*f.sun.w;
         let shore_uv = ((deg-vec2f(-156.25,20.5))*vec2f(3600.,-3600.)+0.5)/6144.;
         var shelf = 0.;
-        if all(shore_uv>vec2f(0.)) && all(shore_uv<vec2f(1.)) {
+        if regional && all(shore_uv>vec2f(0.)) && all(shore_uv<vec2f(1.)) {
             let lod = clamp(log2(max(1.,dist/42000.)),0.,4.);
             let coast_dist = textureSampleLevel(coast,wrap,shore_uv,lod).r-0.5;
-            let feather = 0.021*exp2(lod);
-            map.a = smoothstep(-feather,feather,coast_dist);
-            shelf = 0.67*smoothstep(-0.49,-0.01,coast_dist);
+
+            let margin=min(shore_uv,1.-shore_uv);
+            let island_weight=smoothstep(0.,.04,min(margin.x,margin.y));
+            shelf = island_weight*0.67*smoothstep(-0.49,-0.01,coast_dist);
             // Replace offshore blue mixed into land by the coarser colour map.
             let blue = smoothstep(0.,0.025,map.b-map.r);
-            map = vec4f(mix(map.rgb,vec3f(0.037,0.049,0.021),blue),map.a);
+            map = vec4f(mix(map.rgb,vec3f(0.037,0.049,0.021),blue*island_weight),map.a);
         }
+        // BMNG alpha and radiometric confidence never select water.
+        let kind = cover_code(deg);
+        map.a = select(1.,0.,kind==1u || kind==3u || kind==4u);
         var albedo = map.rgb*1.55;
+        if f.mesh_eye.w==0. && map.a>0. && directory[0]>0u {
+            albedo = imagery(albedo,deg,dx,dy);
+        }
         let edge = min(ortho_uv,1.-ortho_uv);
         let feather = smoothstep(.0,.085,min(edge.x,edge.y));
         let hd = f.mesh_eye.w==0. && textureDimensions(ortho).x>1u && feather>0. && map.a>0.;
@@ -258,17 +281,34 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
                 let measured = east*slope.x+cross(n,east)*slope.y+n*sqrt(max(.001,1.-dot(slope,slope)));
                 surface = normalize(mix(surface,measured,feather*smoothstep(2400.,4200.,distance)));
             }
-            if distance<3500. {
+            let basalt_weight=select(0.,1.-smoothstep(2150.,3500.,distance),regional);
+            let near=1.-smoothstep(330.,1450.,dist);
+            if basalt_weight>0. || near>0. {
                 let stone = select((terrain.a-0.04)/0.42,-1.,terrain.a>=0.5);
                 ao = select(0.9,terrain.a*2.-1.,terrain.a>=0.5);
-                let lava = basalt(p,dist,h,surface,stone);
+                var lava=Lava(albedo,surface,1.);
+                if near>0. && basalt_weight<1. {
+                    let local_mat=ground_material(pos,n,surface,deg,q*.5*f.sun.w,albedo,stone);
+                    lava=Lava(mix(albedo,local_mat.color,near),normalize(mix(surface,local_mat.normal,near)),mix(1.,local_mat.rough,near));
+                }
+                if basalt_weight>0. {
+                    let rock=basalt(p,dist,h,surface,stone);
+                    lava=Lava(mix(lava.color,rock.color,basalt_weight),normalize(mix(lava.normal,rock.normal,basalt_weight)),mix(lava.rough,rock.rough,basalt_weight));
+                }
+                if terrain.a>.5 && terrain.a<.6 {
+                    let leaf=clamp((terrain.a-.51)*13.,0.,1.);
+                    let wood=land_cover(deg).y;
+                    let tint=mix(vec3f(.165,.153,.036),vec3f(.048,.108,.013),wood);
+                    lava=Lava(tint*(.38+1.28*leaf),normalize(surface+n*.82),.88);
+                    ao=.62+.38*leaf;
+                }
                 if dist<25. {
                     ao *= mix(contact_ao(pixel.xy,pos,surface),1.,smoothstep(12.,25.,dist));
                 }
                 let ndh = max(0.,dot(lava.normal,normalize(sun-ray)));
                 specular = (1.-lava.rough)*0.052*pow(ndh,24.);
                 surface = lava.normal;
-                albedo = mix(lava.color,albedo,smoothstep(2150.,3500.,distance));
+                albedo = lava.color;
             }
         }
         let light = max(0.,dot(surface,sun))*shade*smoothstep(0.,0.012,day);

@@ -1,5 +1,6 @@
 //! A cut through six quadtrees. A cached group contains all four children,
 // so replacing a parent is atomic even if the disk read fails halfway through.
+use crate::water::Cover;
 use crate::{geo::*, planet::*, stream::*, tiles::*};
 use bevy_math::DVec3;
 use std::{
@@ -33,7 +34,7 @@ pub enum Readiness {
 pub struct SurfaceQuery {
     pub height: f64,
     pub normal: DVec3,
-    pub water: bool,
+    pub cover: Cover,
     pub error: f64,
     pub layer: ElevationLayer,
     pub level: u8,
@@ -171,6 +172,7 @@ pub struct Surface {
     pub patterns: [Vec<u32>; 16],
     pub visible: Vec<(Key, usize)>,
     pub casters: Vec<(Key, usize)>,
+    pub admitted_bytes: usize,
     pub ground: f64,
     pub level: u8,
     frame: u64,
@@ -201,6 +203,7 @@ impl Surface {
             patterns: std::array::from_fn(indices),
             visible: Vec::new(),
             casters: Vec::new(),
+            admitted_bytes: 0,
             ground: 0.,
             level: 0,
             frame: 0,
@@ -246,6 +249,7 @@ impl Surface {
         self.pipeline.pending.remove(&key);
         match reply {
             Ok(children) => {
+                self.admitted_bytes += 4 * POINTS * 16;
                 self.failed.remove(&key);
                 for (child, e) in key.children().into_iter().zip(children.summaries) {
                     self.describe(child, e)
@@ -391,7 +395,7 @@ impl Surface {
             return reference.map(|t| shape.site(eye + ray * t));
         }
         let mut nearest = match self.body.environment.water_m {
-            Some(0.) => reference,
+            Some(0.) => reference.filter(|_| pose.site.h >= 0.),
             Some(h) => Ellipsoid {
                 a: shape.a + h,
                 b: shape.b + h,
@@ -399,6 +403,11 @@ impl Surface {
             .intersect(eye, ray),
             None => None,
         }
+        .filter(|&t| {
+            self.body
+                .hydrography()
+                .is_none_or(|mask| mask.at(shape.site(eye + ray * t)) == Cover::Ocean)
+        })
         .unwrap_or(f64::INFINITY);
         for &(key, mask) in &self.visible {
             let bounds = self.draw_bounds(key);
@@ -409,7 +418,29 @@ impl Surface {
                     .trace(eye, ray, &self.patterns[mask], &mut nearest);
             }
         }
+        if !nearest.is_finite() && self.body.hydrography().is_some() && pose.site.h >= 0. {
+            return reference.map(|t| shape.site(eye + ray * t));
+        }
         nearest.is_finite().then(|| shape.site(eye + ray * nearest))
+    }
+
+    // A small sorted cut signature for the visual scatter cache. Include
+    // behind-camera surfaces and the final frame of a contact transition.
+    pub fn nearby(&self, center: DVec3, radius: f64) -> Vec<(Key, usize)> {
+        let mut keys = vec![];
+        let mut todo = Vec::from(ROOTS.map(Key::root));
+        while let Some(k) = todo.pop() {
+            let b = self.draw_bounds(k);
+            if b.center.distance_squared(center) > (b.radius + radius).powi(2) {
+                continue;
+            }
+            if self.splits.contains(&k) {
+                todo.extend(k.children())
+            } else {
+                keys.push((k, self.mask(k)))
+            }
+        }
+        keys
     }
 
     pub fn query(&self, p: Site) -> Option<SurfaceQuery> {
@@ -418,27 +449,56 @@ impl Surface {
         while self.splits.contains(&key) {
             key = Key::at(up, key.level + 1)
         }
-        let sample = |k| {
+        let sample = |k: Key| {
             let (height, normal) = if self.body.analytic() {
                 (0., up)
             } else {
-                self.tile(k)
-                    .ground(self.body.shape, p, &self.patterns[self.mask(k)])?
+                // Start with the predicted 2x2 fan. Chords and blended
+                // vertices can move a boundary, so retain the full fallback.
+                let axis = (k.face / 2) as usize;
+                let index = |i: usize, origin: u32| {
+                    let t = (1. + up[i] / up[axis].abs()) * (0.5 * (1u32 << k.level) as f64);
+                    (((t - origin as f64) * N as f64) as usize).min(N - 1) | 1
+                };
+                let center =
+                    (index((axis + 2) % 3, k.y) * SIDE + index((axis + 1) % 3, k.x)) as u32;
+                let pattern = &self.patterns[self.mask(k)];
+                let tris = pattern.as_chunks::<3>().0;
+                let begin = tris.partition_point(|tri| tri[0] < center) * 3;
+                let tile = self.tile(k);
+                tile.ground(
+                    self.body.shape,
+                    p,
+                    &pattern[begin..(begin + 24).min(pattern.len())],
+                )
+                .or_else(|| tile.ground(self.body.shape, p, pattern))?
             };
-            let water = self.body.environment.water_m.is_some_and(|h| height <= h);
+            let cover = self
+                .body
+                .hydrography()
+                .map_or(Cover::Land, |mask| mask.at(p));
+            let ocean =
+                cover == Cover::Ocean && self.body.environment.water_m.is_some_and(|h| height <= h);
+            // The mask controls material independently of a coarse coastal
+            // triangle projecting above the reference ocean. Keep the closest
+            // surface for contact, as in the depth composite.
             let status = if self.pipeline.pending.contains_key(&k) {
                 Readiness::Loading
             } else {
                 self.failed.get(&k).map_or(Readiness::Ready, |f| f.status)
             };
             Some(SurfaceQuery {
-                height: if water {
+                height: if ocean {
                     self.body.environment.water_m.unwrap()
                 } else {
                     height
                 },
-                normal: if water { up } else { normal },
-                water,
+                normal: if matches!(cover, Cover::Ocean | Cover::Inland) {
+                    up
+                } else {
+                    normal
+                },
+                cover,
                 error: if self.body.analytic() {
                     0.
                 } else {
@@ -473,6 +533,7 @@ impl Surface {
 
     pub fn update(&mut self, pose: Pose) {
         self.frame += 1;
+        self.admitted_bytes = 0;
         // Bound newly admitted terrain. Reprojecting existing geometry
         // after an origin change is separate from streaming admission.
         for _ in 0..UPLOAD_GROUPS {
@@ -605,9 +666,6 @@ impl Surface {
             for p in &mut tile.points {
                 *p += delta(*p)
             }
-            for r in &mut tile.rocks {
-                r.center += delta(r.center)
-            }
             self.transition.insert(k, tile);
         }
     }
@@ -656,6 +714,7 @@ impl Surface {
             }
         }
         self.settling = false;
+        self.admitted_bytes = 0;
     }
 
     pub fn cached(&self) -> usize {
@@ -821,13 +880,14 @@ mod tests {
         let p = demo(0.);
         let mut base = Surface::new(EARTH, None);
         base.settle(p);
-        assert_eq!(base.level, 9);
+        assert_eq!(base.level, 8);
+        closed(&base);
         assert!(base.ground > 1000.);
         let path =
             std::env::temp_dir().join(format!("apsinaut-missing-{}.tiles", std::process::id()));
         let mut missing = Surface::new(EARTH, Some(&path));
         missing.settle(p);
-        assert_eq!(missing.ground, base.ground);
+        assert_eq!(missing.level, 9); // historic APS3 fallback
 
         // Keep the real directory, remove the body in an isolated copy.
         use std::io::{Read, Write};
@@ -843,7 +903,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         damaged.settle(p);
         assert!(!damaged.failed.is_empty());
-        assert_eq!(damaged.ground, base.ground);
+        assert_eq!(damaged.ground, missing.ground);
         assert_eq!(damaged.level, 9);
         closed(&damaged);
     }
@@ -915,7 +975,7 @@ mod tests {
             assert_eq!(hit.layer, body.layer);
             assert_eq!(hit.status, Readiness::Ready);
             assert_eq!(hit.level, 17);
-            assert!(!hit.water && (hit.height + 1450.).abs() < 0.001);
+            assert!(hit.cover == Cover::Land && (hit.height + 1450.).abs() < 0.001);
             assert!(hit.normal.dot(p.site.enu()[2]) > 0.999);
             closed(&s);
             p.site = body

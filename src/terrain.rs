@@ -88,7 +88,9 @@ pub struct Mesh {
     stone_vertices: Buffer,
     stone_indices: Buffer,
     stone_count: u32,
+    index_count: u32,
     instances: Buffer,
+    field: RefCell<rocks::Field>,
     pub normals: TextureView,
     pub depth: TextureView,
     pub contacts: TextureView,
@@ -203,7 +205,9 @@ impl Mesh {
                 )
             })
             .collect();
-        let (stones, faces) = rocks::shape();
+        let (mut stones, mut faces) = rocks::shape();
+        let stone_count = faces.len() as u32;
+        rocks::add_tuft(&mut stones, &mut faces);
         Self {
             terrain: pipeline("vs", false, false),
             shadow: pipeline("shadow", true, false),
@@ -214,7 +218,9 @@ impl Mesh {
             patterns,
             stone_vertices: upload(BufferUsages::VERTEX, bytemuck::cast_slice(&stones)),
             stone_indices: upload(BufferUsages::INDEX, bytemuck::cast_slice(&faces)),
-            stone_count: faces.len() as u32,
+            stone_count,
+            index_count: faces.len() as u32,
+            field: RefCell::default(),
             instances: stream((MAX_ROCKS * 32) as u64),
             normals: texture(TextureFormat::Rgba8Unorm, WIDTH, HEIGHT),
             depth: texture(TextureFormat::Depth32Float, WIDTH, HEIGHT),
@@ -270,20 +276,9 @@ impl Mesh {
                 }
             }
             if shadows {
-                for &(k, _) in &tiles {
-                    let tile = surface.tile(k);
-                    if !tile.rocks.is_empty()
-                        && tile.points[POINTS / 2].distance_squared(eye) < 25. * 25.
-                    {
-                        for rock in &tile.rocks {
-                            let p = rock.center - eye;
-                            if p.length_squared() < 15. * 15. && instances.len() < MAX_ROCKS {
-                                instances
-                                    .push([p.as_vec3().extend(rock.radius).to_array(), rock.shape]);
-                            }
-                        }
-                    }
-                }
+                instances = self.field.borrow_mut().instances(surface, pose.site);
+                debug_assert!(instances.len() <= MAX_ROCKS);
+                instances.truncate(MAX_ROCKS);
             }
         }
         if !instances.is_empty() {
@@ -341,10 +336,11 @@ impl Mesh {
                 }
                 let (indices, count) = &self.patterns[mask];
                 pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                let instance = if camera { mask as u32 } else { layer };
                 pass.draw_indexed(
                     0..*count,
                     (cache.slots[&k] * POINTS) as i32,
-                    layer..layer + 1,
+                    instance..instance + 1,
                 );
             }
             if layer != 1 && !instances.is_empty() {
@@ -356,7 +352,15 @@ impl Mesh {
                 pass.set_vertex_buffer(0, self.stone_vertices.slice(..));
                 pass.set_vertex_buffer(1, self.instances.slice(..));
                 pass.set_index_buffer(self.stone_indices.slice(..), IndexFormat::Uint32);
-                pass.draw_indexed(0..self.stone_count, 0, 0..instances.len() as u32);
+                let split = instances.partition_point(|v| v[0][3] >= 0.) as u32;
+                pass.draw_indexed(0..self.stone_count, 0, 0..split);
+                if split < instances.len() as u32 {
+                    pass.draw_indexed(
+                        self.stone_count..self.index_count,
+                        0,
+                        split..instances.len() as u32,
+                    );
+                }
             }
         }
     }

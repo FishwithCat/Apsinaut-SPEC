@@ -59,7 +59,7 @@ pub const EARTH: BodyDefinition = BodyDefinition {
     layer: ElevationLayer {
         body: BodyId::new("earth"),
         dataset: Dataset::Survey,
-        version: 20261218,
+        version: 2026121801,
     },
     shape: WGS84,
     material: Material::Mapped { origin: ORIGIN },
@@ -68,7 +68,7 @@ pub const EARTH: BodyDefinition = BodyDefinition {
         clouds_km: Some([2., 4.]),
         water_m: Some(0.),
     },
-    min_height: 0.,
+    min_height: -650.,
 };
 pub const CHECK: BodyDefinition = BodyDefinition {
     layer: ElevationLayer {
@@ -83,7 +83,7 @@ pub const CHECK: BodyDefinition = BodyDefinition {
         water_m: None,
         ..EARTH.environment
     },
-    ..EARTH
+    min_height: 0.,
 };
 pub const DRY: BodyDefinition = BodyDefinition {
     layer: ElevationLayer {
@@ -182,16 +182,43 @@ impl Catalog {
 }
 
 impl BodyDefinition {
+    // Disjoint stone and tuft probabilities, followed by woody cover.
+    pub fn scatter_weights(self, p: Site) -> (f64, f64, f64) {
+        match self.material {
+            Material::Mapped { .. } => {
+                let cover = crate::earth::landcover().at(p);
+                let warm = (1. - p.lat.abs() / 0.8).clamp(0., 1.);
+                (
+                    0.04 * cover.x + 0.02 * cover.y + cover.z * (0.78 - 0.65 * warm),
+                    0.76 * cover.x + 0.51 * cover.y,
+                    cover.y,
+                )
+            }
+            Material::Regolith => (0.44, 0., 0.),
+            Material::Calibration => (0., 0., 0.),
+        }
+    }
+
+    pub fn hydrography(self) -> Option<&'static crate::water::Mask> {
+        match self.layer.dataset {
+            Dataset::Survey if self.environment.water_m.is_some() => {
+                Some(crate::earth::hydrography())
+            }
+            _ => None,
+        }
+    }
+
     pub fn source(self, path: Option<&Path>) -> std::sync::Arc<dyn crate::tiles::TileSource> {
         match self.layer.dataset {
             Dataset::Survey => {
                 let options = crate::earth::options();
-                if !options.legacy && path.is_none_or(|p| p == options.assets.join("detail.tiles"))
+                if !options.legacy
+                    && path.is_none_or(|p| p == options.region_dir().join("detail.tiles"))
                 {
                     match crate::aps4::Aps4::open(
                         self.shape,
                         self.layer.version,
-                        path.is_some(),
+                        path.is_some() && options.regional,
                         options,
                     ) {
                         Ok(pack) => return std::sync::Arc::new(pack),

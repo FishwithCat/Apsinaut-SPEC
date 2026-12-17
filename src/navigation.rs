@@ -271,7 +271,9 @@ mod tests {
         surface.settle(p);
         let pixel = CENTER + DVec2::new(430., 80.);
         let site = surface.pick(p, pixel).unwrap();
-        assert!(site.h.abs() < 1e-5 && surface.query(site).unwrap().water);
+        assert!(
+            site.h.abs() < 1e-5 && surface.query(site).unwrap().cover == crate::water::Cover::Ocean
+        );
         assert!(surface.pick(p, CENTER - DVec2::Y * 400.).is_none());
         let mut target = Target::new(EARTH, p, site, 0., false);
         for _ in 0..60 {

@@ -16,10 +16,10 @@ use std::{
 
 const ROW: usize = 40;
 const HEADER: u64 = 16;
-fn invalid() -> io::Error {
+pub(crate) fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "invalid APS4 data")
 }
-fn word(data: &[u8]) -> u32 {
+pub(crate) fn word(data: &[u8]) -> u32 {
     u32::from_le_bytes(data[..4].try_into().unwrap())
 }
 fn matches_layer(header: &[u8], layer: &[u8], version: u32) -> bool {
@@ -28,7 +28,7 @@ fn matches_layer(header: &[u8], layer: &[u8], version: u32) -> bool {
         && word(&header[4..]) == version
         && &header[8..12] == layer
 }
-fn file(path: &Path, layer: &[u8], version: u32) -> io::Result<(File, u32)> {
+pub(crate) fn file(path: &Path, layer: &[u8], version: u32) -> io::Result<(File, u32)> {
     let f = File::open(path)?;
     let mut header = [0; 16];
     f.read_exact_at(&mut header, 0)?;
@@ -37,7 +37,7 @@ fn file(path: &Path, layer: &[u8], version: u32) -> io::Result<(File, u32)> {
     }
     Ok((f, word(&header[12..])))
 }
-fn checked(f: &File, offset: u64, len: usize, crc: u32) -> io::Result<Vec<u8>> {
+pub(crate) fn checked(f: &File, offset: u64, len: usize, crc: u32) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; len];
     f.read_exact_at(&mut bytes, offset)?;
     if crc32fast::hash(&bytes) != crc {
@@ -78,7 +78,7 @@ fn directory<const K: usize>(data: &[u8], level: u8, detail: bool) -> io::Result
                 error,
                 low,
                 high,
-                branch: page != 0 && (detail || level < 9),
+                branch: page != 0 && (detail || level < 8),
             },
             offset,
             len,
@@ -90,7 +90,7 @@ fn directory<const K: usize>(data: &[u8], level: u8, detail: bool) -> io::Result
     entries.try_into().map_err(|_| invalid())
 }
 
-fn decompress(data: &[u8], len: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn decompress(data: &[u8], len: usize) -> io::Result<Vec<u8>> {
     let mut raw = vec![0; len + 1];
     let mut decoder = flate2::Decompress::new(true);
     if decoder
@@ -125,6 +125,34 @@ pub fn world(path: &Path, version: u32) -> io::Result<Vec<u8>> {
     Ok(maps)
 }
 
+fn grid_summary(base: Option<&crate::earth::BaseGrid>, key: Key, mut summary: Summary) -> Summary {
+    if let Some(grid) = base.and_then(|g| g.get(&key)) {
+        for &q in grid {
+            summary.low = summary.low.min(q as f64 * 0.1);
+            summary.high = summary.high.max(q as f64 * 0.1);
+        }
+        // The directory error was measured against the regional samples.
+        summary.error = summary.error.max(summary.high - summary.low);
+    }
+    summary
+}
+fn decode_grid(
+    base: Option<&crate::earth::BaseGrid>,
+    shape: Ellipsoid,
+    key: Key,
+    data: &[u8],
+) -> io::Result<Tile> {
+    let Some(grid) = base.and_then(|g| g.get(&key)) else {
+        return decode(shape, key, data);
+    };
+    let points = grid
+        .iter()
+        .enumerate()
+        .map(|(i, &q)| position(shape, key.direction(i % SIDE, i / SIDE), q as f64 * 0.1))
+        .collect();
+    Ok(Tile::build(points, key))
+}
+
 fn decode(shape: Ellipsoid, key: Key, data: &[u8]) -> io::Result<Tile> {
     let raw = if data.is_empty() {
         vec![0; POINTS * 4]
@@ -143,11 +171,11 @@ fn decode(shape: Ellipsoid, key: Key, data: &[u8]) -> io::Result<Tile> {
             q as f64 * 0.1,
         ));
     }
-    Ok(Tile::build(points, key, key.level == 20))
+    Ok(Tile::build(points, key))
 }
 
 #[derive(Default)]
-struct Network {
+pub(crate) struct Network {
     client: OnceLock<Result<reqwest::blocking::Client, reqwest::Error>>,
     headers: Mutex<std::collections::HashMap<String, Option<Instant>>>,
     hits: AtomicU64,
@@ -155,7 +183,13 @@ struct Network {
     bytes: AtomicU64,
 }
 impl Network {
-    fn verify(&self, url: &str, layer: &[u8], version: u32) -> io::Result<()> {
+    pub(crate) fn verify(
+        &self,
+        url: &str,
+        layer: &[u8],
+        version: u32,
+        directory_crc: u32,
+    ) -> io::Result<()> {
         // This lock is only used by download workers. One header request
         // per file per source, and a CRC for every range even after that.
         let mut files = self.headers.lock().unwrap();
@@ -165,7 +199,7 @@ impl Network {
             _ => (),
         }
         let header = self.range(url, 0, HEADER as usize)?;
-        if !matches_layer(&header, layer, version) {
+        if !matches_layer(&header, layer, version) || word(&header[12..]) != directory_crc {
             // Quarantine this file across all sibling requests, but
             // allow a repaired mirror to become usable after a revisit.
             files.insert(
@@ -177,7 +211,7 @@ impl Network {
         files.insert(url.to_owned(), None);
         Ok(())
     }
-    fn range(&self, url: &str, start: u64, len: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn range(&self, url: &str, start: u64, len: usize) -> io::Result<Vec<u8>> {
         let client = self
             .client
             .get_or_init(|| {
@@ -231,6 +265,7 @@ pub struct Aps4 {
     index: File,
     version: u32,
     detail: bool,
+    base: Option<&'static crate::earth::BaseGrid>,
     options: Options,
     cache: Arc<Cache>,
     net: Arc<Network>,
@@ -254,8 +289,9 @@ impl Aps4 {
             roots,
             index,
             detail,
+            base: (!detail).then(|| crate::earth::base_grid(version)),
             options: options.clone(),
-            cache: Arc::new(Cache::new(options.cache.join("aps4"), options.limit)),
+            cache: Cache::shared(options),
             net: Arc::default(),
         })
     }
@@ -294,7 +330,9 @@ impl Aps4 {
 
 impl TileSource for Aps4 {
     fn summary(&self, key: Key) -> Option<Summary> {
-        self.entry(key).ok().map(|e| e.summary)
+        self.entry(key)
+            .ok()
+            .map(|e| grid_summary(self.base, key, e.summary))
     }
     fn read(&self, key: Key) -> io::Result<Tile> {
         let entry = self.entry(key)?;
@@ -303,9 +341,9 @@ impl TileSource for Aps4 {
             read(&self.index)?
         } else {
             let (name, id) = self.layer(key);
-            read(&file(&self.options.assets.join(name), &id, self.version)?.0)?
+            read(&file(&self.options.layer_path(&name), &id, self.version)?.0)?
         };
-        decode(self.shape, key, &data)
+        decode_grid(self.base, self.shape, key, &data)
     }
     fn fetch(self: Arc<Self>, key: Key, cancel: Arc<AtomicBool>) -> io::Result<Work> {
         let parent = self.entry(key)?;
@@ -327,12 +365,15 @@ impl TileSource for Aps4 {
             data.len() == len && (0..4).all(|i| crc32fast::hash(&data[block(i)]) == entries[i].crc)
         };
         let shape = self.shape;
+        let base = self.base;
         let ready = move |bytes: Vec<u8>, pin: Option<Arc<()>>| -> Decode {
             Box::new(move || {
-                let tile = |i| decode(shape, key.children()[i], &bytes[block(i)]);
+                let tile = |i| decode_grid(base, shape, key.children()[i], &bytes[block(i)]);
                 Ok(Group {
                     tiles: [tile(0)?, tile(1)?, tile(2)?, tile(3)?],
-                    summaries: entries.map(|e| e.summary),
+                    summaries: std::array::from_fn(|i| {
+                        grid_summary(base, key.children()[i], entries[i].summary)
+                    }),
                     _pin: pin,
                 })
             })
@@ -349,7 +390,7 @@ impl TileSource for Aps4 {
             return local(&self.index);
         }
         let (name, id) = self.layer(key.children()[0]);
-        let failure = match file(&self.options.assets.join(&name), &id, self.version)
+        let failure = match file(&self.options.layer_path(&name), &id, self.version)
             .and_then(|(f, _)| local(&f))
         {
             Ok(work) => return Ok(work),
@@ -376,7 +417,7 @@ impl TileSource for Aps4 {
         let net = self.net.clone();
         let version = self.version;
         Ok(Work::Download(Box::new(move || {
-            net.verify(&url, &id, version)?;
+            net.verify(&url, &id, version, 0)?;
             if cancel.load(Ordering::Acquire) {
                 return Err(ErrorKind::Interrupted.into());
             }

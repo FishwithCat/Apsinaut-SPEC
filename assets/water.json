@@ -1,0 +1,106 @@
+{
+  "coast": {
+    "sources": {
+      "N18E108": {
+        "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N18E108_Map.tif",
+        "ranges": {
+          "0-65536": "10f7d4160c7ff2afa00cf071fb0ad1fb61a1609fb348cf27530bcac50ccd274a",
+          "28124554-28302906": "54d707a5203871dc6939df63ddfbd0a44c6f1f0b6f29f1532bd671cfe7028fa1",
+          "29372222-29482389": "814ad4b2d822670d7bea7262e181bbe439c8e23012ec255428ebefd610fc3df8",
+          "30617544-30636328": "f980621d815cf37885afff061e146e1617490df12ae0af13b108bdf69189f42c"
+        },
+        "etag": "34687d0d907998306bccd15df2b39f6a-6",
+        "size": 43115466
+      },
+      "N18E111": {
+        "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N18E111_Map.tif",
+        "ranges": {
+          "0-65536": "0f411010fa192659d3acc59451388895f9a9698bf5793975c7c533d57cb19e24",
+          "1171862-1189354": "ba7383f135ffe79ab36824cfec40b26b0c92f902276922b31fa6a977f555c119",
+          "1272652-1273737": "bba515f9cac3a0ba513f0fda8ea3751ae54be88cf412a93a3cdea8d8dad6b040",
+          "1230433-1231518": "bba515f9cac3a0ba513f0fda8ea3751ae54be88cf412a93a3cdea8d8dad6b040"
+        },
+        "etag": "51f903cb22f37fe097b5691d09089979",
+        "size": 2024956
+      }
+    },
+    "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+    "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+    "period": "2021",
+    "bounds_pixels_from_180W_90N": [
+      3490388,
+      843608,
+      2048,
+      2048
+    ],
+    "processing": "1/12000 degree. Class 80 connected to southeast edge = ocean, remaining water inland. Class zero unknown."
+  },
+  "date": "2026-12-18",
+  "inputs": [
+    {
+      "name": "land.json",
+      "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_land.geojson",
+      "bytes": 10157965,
+      "sha256": "1ac90796408bc6ad6911d69448485d3c4dbf2190370080368a09976e1c9f7416"
+    },
+    {
+      "name": "lakes.json",
+      "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_lakes.geojson",
+      "bytes": 5043554,
+      "sha256": "2d036f53dedec578001c5c30c2959ee7d4eebc1306900fa4367c49929ec8f2d9"
+    }
+  ],
+  "source": "Natural Earth 1:10m v5.1.2 land and lakes",
+  "license": "Public domain https://www.naturalearthdata.com/about/terms-of-use/",
+  "crs": "EPSG:4326 pixel areas, global, nearest centre polygon, 128 cells/degree",
+  "fine_2048_per_degree_west_north_width_height": [
+    [
+      -157,
+      21,
+      3,
+      3
+    ],
+    [
+      110,
+      20,
+      2,
+      1
+    ],
+    [
+      138,
+      36,
+      1,
+      1
+    ],
+    [
+      35,
+      32,
+      1,
+      1
+    ]
+  ],
+  "classes": [
+    "no coverage",
+    "ocean",
+    "land",
+    "inland (terrain surface)",
+    "Dead Sea north"
+  ],
+  "dead_sea": {
+    "ne_id": 1159126747,
+    "epoch": "2021-12",
+    "msl_m": -436.32,
+    "egm2008_m": 17.914554595947266,
+    "sample_lon_lat": [
+      35.5,
+      31.5
+    ],
+    "geoid": "tiles.json egm08.tif",
+    "ellipsoid_m": -418.4,
+    "source": "https://www.cbs.gov.il/he/publications/DocLib/isr_in_n/sr_in_n22e.pdf#page=28"
+  },
+  "uncompressed_bytes": 94565536,
+  "outputs": {
+    "water.bin": "61cf995dc9ef3105108dc117aeb9a4efc39c5fdf5d88a733061f4ada1b38fac2"
+  }
+}

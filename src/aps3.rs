@@ -20,7 +20,7 @@ impl Tile {
             let h = f64::from(q.min(60000)) * 0.1 + f64::from(q.saturating_sub(60000));
             points.push(position(shape, key.direction(i % SIDE, i / SIDE), h));
         }
-        Ok(Self::build(points, key, key.level == 20))
+        Ok(Self::build(points, key))
     }
 }
 pub struct Entry {

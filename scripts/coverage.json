@@ -1,5 +1,5 @@
 {
-  "version": 20261218,
+  "version": 2026121801,
   "regions": [
     {"bounds": [-180, -90, 180, 90], "source_m": 1850, "max_error_m": 1200},
     {"bounds": [-156.25, 18.73, -154.65, 20.37], "source_m": 30, "max_error_m": 35},

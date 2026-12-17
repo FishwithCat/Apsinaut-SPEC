@@ -103,14 +103,31 @@ fn opacity(renderer: &Renderer, p: Pose, terrain: &Surface, probe: Probe) -> Vec
 }
 
 pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    if name == "pack" {
+        return export_pack(&mut Surface::new(EARTH, detail));
+    }
     if !matches!(
         name,
-        "bench" | "movie" | "errors" | "views" | "ablate" | "reference"
+        "ground"
+            | "ground-movie"
+            | "atlas"
+            | "bench"
+            | "movie"
+            | "errors"
+            | "views"
+            | "ablate"
+            | "reference"
     ) {
         return Err("unknown review mode".into());
     }
     let mut terrain = Surface::new(EARTH, detail);
-    let mut renderer = pollster::block_on(Renderer::new(None, name == "bench"));
+    let mut renderer = pollster::block_on(Renderer::new(None, matches!(name, "bench" | "ground")));
+    if name.starts_with("ground") {
+        return ground(&renderer, &mut terrain, name == "ground-movie");
+    }
+    if name == "atlas" {
+        return atlas(&renderer, &mut terrain);
+    }
     renderer.reference = name == "reference";
     if matches!(name, "views" | "ablate" | "reference") {
         return Ok(views(&renderer, &mut terrain, name == "ablate")?);
@@ -219,4 +236,241 @@ fn turn_returns_to_locked_preset() {
         assert_ne!(pose_at(name, 4., &scan).site, locked.site);
         assert_eq!(pose_at(name, 7., &scan), locked);
     }
+}
+
+// Render the same settled cut with each material. Only the verification
+// driver waits for imagery, and always draws through the live renderer.
+fn atlas(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = BufWriter::new(File::create("runs/atlas.csv")?);
+    writeln!(
+        out,
+        "site,latitude,longitude,height_m,ground_m,cover,level,tiles,cut_crc,ready,wanted,failed,first_ms,full_ms,source,base_crc,hd_crc,mesh_crc"
+    )?;
+    for (name, lat, lon, h) in [
+        ("fuji", 35.3606_f64, 138.7274_f64, 12000.),
+        ("wenchang", 19.614, 110.951, 12000.),
+        ("return", 35.3606, 138.7274, 12000.),
+        ("dead-sea", 31.5, 35.5, 12000.),
+        ("jericho", 31.86, 35.46, 5000.),
+        ("everest", 27.9881, 86.925, 16000.),
+        ("sahara", 23., 12., 10000.),
+        ("amazon", -3., -60., 10000.),
+        ("antarctica", -88., 0., 10000.),
+    ] {
+        let mut p = Pose::new(h, -90.);
+        p.site = Site {
+            lat: lat.to_radians(),
+            lon: lon.to_radians(),
+            h,
+        };
+        let [e, n, u] = p.site.enu();
+        p.sun = (u + e * 0.55 - n * 0.45).normalize();
+        terrain.settle(p);
+        let query = terrain.query(p.site).unwrap();
+        let cut = terrain.visible.clone();
+        let mut crc = crc32fast::Hasher::new();
+        for &(key, pattern) in &cut {
+            crc.update(&[key.face, key.level, pattern as u8]);
+            crc.update(&key.x.to_le_bytes());
+            crc.update(&key.y.to_le_bytes());
+            for vertex in &terrain.tile(key).points {
+                crc.update(bytemuck::bytes_of(&vertex.to_array()));
+            }
+        }
+        let capture = |suffix: &str, mode: Mode| -> Result<u32, png::EncodingError> {
+            renderer.draw(p, mode, terrain);
+            screenshot(renderer, &format!("{name}-{suffix}"))?;
+            Ok(crc32fast::hash(&renderer.pixels()))
+        };
+        let base = capture(
+            "base",
+            Mode {
+                base_image: true,
+                ..Default::default()
+            },
+        )?;
+        let start = Instant::now();
+        let mut first = None;
+        let status = loop {
+            renderer.draw(p, Mode::default(), terrain);
+            renderer.finish_ms();
+            let status = renderer.imagery().unwrap();
+            if status.ready > 0 && first.is_none() {
+                first = Some(start.elapsed().as_secs_f64() * 1000.)
+            }
+            if status.stable || status.failed > 0 || start.elapsed().as_secs_f64() > 10. {
+                break status;
+            }
+        };
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let hd = capture("hd", Mode::default())?;
+        let mesh = capture(
+            "mesh",
+            Mode {
+                wire: true,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(terrain.visible, cut);
+        renderer.draw(
+            p,
+            Mode {
+                coverage: true,
+                ..Default::default()
+            },
+            terrain,
+        );
+        assert!(
+            renderer
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0] != 0)
+        );
+        writeln!(
+            out,
+            "{name},{lat},{lon},{h},{:.4},{:?},{},{},{:08x},{},{},{},{:.2},{elapsed:.2},{},{base:08x},{hd:08x},{mesh:08x}",
+            query.height,
+            query.cover,
+            query.level,
+            cut.len(),
+            crc.finalize(),
+            status.ready,
+            status.wanted,
+            status.failed,
+            first.unwrap_or(0.),
+            status.label
+        )?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+// Fixed ground transects, including a return to the first anchor after
+// crossing several cube faces. Same renderer and poses for timing and video.
+fn ground(
+    renderer: &Renderer,
+    terrain: &mut Surface,
+    movie: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = io::stdout().lock();
+    let mut log = BufWriter::new(File::create("runs/ground.csv")?);
+    writeln!(
+        log,
+        "segment,frame,cpu_ms,gpu_ms,frame_ms,metal_bytes,level,cover"
+    )?;
+    for (name, lat, lon, yaw) in [
+        ("rim", 0_f64, 0_f64, 0_f64),
+        ("steppe", 47.4, 106.5, 40.),
+        ("sahara", 23.2, 12.2, 335.),
+        ("fuji", 35.3606, 138.7274, 160.),
+        ("forest", -2.8, -60.2, 70.),
+        ("ice", -88., 0., 20.),
+        ("coast", 19.614, 110.951, 90.),
+        ("return", 0., 0., 0.),
+    ] {
+        let mut p = preset(EARTH, 1);
+        if lat != 0. {
+            p.site = Site {
+                lat: lat.to_radians(),
+                lon: lon.to_radians(),
+                h: 100.,
+            };
+            p.pitch = (-8_f64).to_radians();
+            p.yaw = yaw.to_radians();
+            let [east, north, up] = p.site.enu();
+            p.sun = (east * 0.83 - north * 0.43 + up * 0.49).normalize();
+        }
+        terrain.settle(p);
+        p.site.h = terrain.ground + 1.7;
+        terrain.settle(p);
+        p.site.h = terrain.ground + 1.7;
+        terrain.reproject(p);
+        let mut track = BufWriter::new(File::create(format!("runs/{name}.csv"))?);
+        writeln!(track, "{HEADER}")?;
+        for _ in 0..60 {
+            renderer.draw(p, Mode::default(), terrain);
+            renderer.finish_ms();
+        }
+        let mut first = 0;
+        for i in 0..120 {
+            let start = Instant::now();
+            let t = i as f64 / 30.;
+            let k = smooth(t / 1.6) - smooth((t - 2.) / 1.6);
+            let mut q = p;
+            if k > 0. {
+                q.site = WGS84.site(p.site.ecef(WGS84) + p.camera()[0] * (k * 1.6));
+                q.yaw += k * 18_f64.to_radians();
+            }
+            terrain.update(q);
+            q.site.h = terrain.ground + 1.7;
+            terrain.reproject(q);
+            renderer.draw(q, Mode::default(), terrain);
+            let cpu = start.elapsed().as_secs_f64() * 1000.;
+            if movie {
+                out.write_all(&renderer.pixels())?;
+            } else {
+                let gpu = renderer.finish_ms().ok_or("GPU timestamps unavailable")?;
+                let frame = start.elapsed().as_secs_f64() * 1000.;
+                writeln!(
+                    log,
+                    "{name},{i},{cpu:.5},{gpu:.5},{frame:.5},{},{},{:?}",
+                    renderer.metal_bytes(),
+                    terrain.level,
+                    terrain.query(q.site).unwrap().cover
+                )?;
+                if i == 0 {
+                    first = crc32fast::hash(&renderer.pixels());
+                    screenshot(renderer, name)?;
+                }
+                if i == 119 {
+                    let last = crc32fast::hash(&renderer.pixels());
+                    assert_eq!(first, last, "{name} changed after return");
+                    eprintln!(
+                        "{name} {first:08x} -> {last:08x} L{} h={}",
+                        terrain.level, q.site.h
+                    );
+                }
+            }
+            write_sample(&mut track, t, q, EARTH)?;
+        }
+    }
+    Ok(())
+}
+
+// Replayable with the ordinary CSV reader, even after removing the
+// enhancement. Export from a settled surface, with no Metal dependency.
+fn export_pack(terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> {
+    let save = |name: &str| -> io::Result<_> {
+        let mut file = BufWriter::new(File::create(format!("runs/{name}.csv"))?);
+        writeln!(file, "{HEADER}")?;
+        Ok(file)
+    };
+    for key in 1..=8 {
+        let mut p = preset(EARTH, key);
+        if matches!(key, 1 | 7) {
+            terrain.settle(p);
+            if terrain.level != 20 {
+                return Err("missing summit survey".into());
+            }
+            p.site.h = terrain.ground + 1.7;
+        }
+        let mut file = save(&format!("preset-{key}"))?;
+        for t in [0., 5.] {
+            write_sample(&mut file, t, p, EARTH)?
+        }
+        file.flush()?;
+    }
+    let mut file = save("rim-walk")?;
+    let sun = preset(EARTH, 7).sun;
+    for i in 0..=(WALK_END * 4.) as usize {
+        let t = i as f64 * 0.25;
+        let mut p = rim_walk(t, sun);
+        terrain.settle(p);
+        p.site.h = terrain.ground + 1.7;
+        write_sample(&mut file, t, p, EARTH)?;
+    }
+    file.flush()?;
+    Ok(())
 }

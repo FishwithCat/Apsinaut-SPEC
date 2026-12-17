@@ -88,7 +88,7 @@ fn generate(shape: Ellipsoid, key: Key, height: impl Fn(DVec3) -> f64) -> Tile {
             position(shape, d, height(d.normalize()))
         })
         .collect();
-    Tile::build(points, key, key.level == 17)
+    Tile::build(points, key)
 }
 
 pub struct Flat(pub Ellipsoid);

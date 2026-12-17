@@ -475,7 +475,10 @@ fn ground_checks(
         terrain.settle(p);
         assert!(probe(p, terrain) == start, "ground changed after return");
     } else {
-        assert!(pixels.iter().all(|c| c[0] == 0), "stones on fallback mesh");
+        assert!(
+            pixels.iter().any(|c| c[0] > 0),
+            "missing metric scatter on fallback mesh"
+        );
     }
     let mut report = BufWriter::new(File::create("runs/walk.csv")?);
     writeln!(report, "seconds,height_m,agl_m,level,travel_m")?;
@@ -647,7 +650,7 @@ fn verify_body(
         let query = terrain.query(p.site).expect("surface under observer");
         assert_eq!(query.status, crate::surface::Readiness::Ready);
         assert_eq!(query.layer, body.layer);
-        assert!(!query.water);
+        assert_eq!(query.cover, crate::water::Cover::Land);
         assert!(query.normal.is_normalized() && query.normal.dot(p.site.enu()[2]) > 0.);
         assert!(query.error.is_finite() && query.error >= 0.);
         p.site.h = query.height + agl;

@@ -1,0 +1,116 @@
+{
+  "date": "2026-12-18",
+  "source": "ESA WorldCover 2021 v200",
+  "citation": "Zanaga et al. (2022) https://doi.org/10.5281/zenodo.7254221",
+  "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+  "sources": {
+    "N45E105": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E105_Map.tif",
+      "ranges": {
+        "0-65536": "15968b5588804c638f238e24a1d5b00ae53171cab2bddec16f917450a17b493b",
+        "12387735-12390111": "066c520e7970bb49dff7859af475d7cf7581ff4d40a1530fa67406f6f0586071",
+        "12509509-12511887": "1afb3adc858a360796504ee34ef844a3ea51381c97314e8c3bd60ea03e686394"
+      },
+      "etag": "92adde4be9ff02c44b0fe0ad69789e3d-4",
+      "size": 29192200
+    },
+    "N21E012": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N21E012_Map.tif",
+      "ranges": {
+        "0-65536": "7fa06b851c6d4b1f1ac44d33492e1bd62ccdcd8ea7f60ff1b32dea150641576b",
+        "1023380-1025550": "d3e12e9b318680f139bb1e41d365ffa33be28d2ebdadc5a75320a3fd3653c611",
+        "981358-983528": "d3e12e9b318680f139bb1e41d365ffa33be28d2ebdadc5a75320a3fd3653c611"
+      },
+      "etag": "1c1ee57b95cb43e476b4962ab6adcf0f",
+      "size": 2264984
+    },
+    "N33E138": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N33E138_Map.tif",
+      "ranges": {
+        "0-65536": "d68925b9c437ee101cf16353d19db49e27218d5002c09eeca787ff25f695613c",
+        "19742608-19828302": "e2b400a1945d7f2fba326ed4ba2a486c807531402209d51f67b4d136da1f878c",
+        "20966494-21027660": "8416623cede4ca8245775c08c2e4c55ec6a55556ee13cc22f9c8805cddea4a88"
+      },
+      "etag": "5c32006961312f1e043c58cddeb04ebb-4",
+      "size": 27114359
+    },
+    "N18E108": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N18E108_Map.tif",
+      "ranges": {
+        "0-65536": "10f7d4160c7ff2afa00cf071fb0ad1fb61a1609fb348cf27530bcac50ccd274a",
+        "28204205-28302906": "6d396ae3b692196bd65a7defe76c103b61ca122645a489e435693d33952d5b47",
+        "29442803-29482389": "f96720433d0de72712e89c8e52be0e489abe434889495f14578059f13672b096"
+      },
+      "etag": "34687d0d907998306bccd15df2b39f6a-6",
+      "size": 43115466
+    },
+    "S03W063": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_S03W063_Map.tif",
+      "ranges": {
+        "0-65536": "ce2ea88ae684d2e53e14df37359eb550978359cacd1940c7c86e4529f3bf1c6c",
+        "16040383-16061901": "bf3eb8879213e1e973b7ee7a74432ffd435ff8618f6f81639d0514f3d0f7d916",
+        "16260811-16285977": "520e0ea9527df121e612dc3dc05b6cdafe4bf56acd74f84675a2dc6ecf8c1499"
+      },
+      "etag": "44c1f7d1da4f4aa07204deb07f9c2a68-2",
+      "size": 16735186
+    },
+    "N27E084": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N27E084_Map.tif",
+      "ranges": {
+        "0-65536": "22d250f8faeaf9755ac0cd26d4fa912bc7db65206adffd678964d639a5ce7831",
+        "82543829-82581447": "c2fc28f4a01d70bcfd197b745d5f44e2fa52ff6231152cf101855393862f7bf2",
+        "84577329-84687435": "ee3a1608e76388e7b08a7606accdbee306f073bd4fce7ce9833df6e81d0a9e5f"
+      },
+      "etag": "2fc1bebafb313302624ba67497976a52-13",
+      "size": 104225123
+    },
+    "N18W156": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N18W156_Map.tif",
+      "ranges": {
+        "0-65536": "6170b12d4a033002edef4e115c15595266c10338557c8153da69297e9dab6df6",
+        "7868419-7982097": "7f090bad6aa6660517c3abb1fa19ab6e3f07f81e5a92dad29685eb08357db75d",
+        "8439675-8516573": "e1c95adbb53eea453a5b621762f601613975b6cb51bea07312b1452f669aa040"
+      },
+      "etag": "674add7da45527c8a408a8fc85b88b1c-2",
+      "size": 10192279
+    }
+  },
+  "coordinates": "EPSG:4326 pixel areas, no heights, 1024 square at 1/12000 degree",
+  "centers_lat_lon": [
+    [
+      47.4,
+      106.5
+    ],
+    [
+      23.2,
+      12.2
+    ],
+    [
+      35.3606,
+      138.7274
+    ],
+    [
+      19.614,
+      110.951
+    ],
+    [
+      -2.8,
+      -60.2
+    ],
+    [
+      27.9881,
+      86.925
+    ],
+    [
+      19.4033,
+      -155.2924
+    ]
+  ],
+  "fallback": "NASA Blue Marble July 2004 RGB heuristic, global 2700x1350. See manifest.json.",
+  "world_png": "c0e11a6678d82cad237e33c16838eda3f15a09662e93bbdaf73f8f8a7adf68e4",
+  "processing": "Grass, woody, bare and snow fractions. Shrubs and built areas mixed. Water and missing classes fall back to BMNG. Class uncertainty retained as approximate material only.",
+  "outputs": {
+    "landcover.bin": "7fc13c16d78b92bdfc1ebb499fe48e2bb25e4b3d8caf8ed2856a02e11fa11cb4"
+  }
+}

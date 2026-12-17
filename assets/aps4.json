@@ -1,6 +1,6 @@
 {
   "config": {
-    "version": 20261218,
+    "version": 2026121801,
     "regions": [
       {
         "bounds": [
@@ -67,7 +67,8 @@
   "date": "2026-12-18",
   "sources": "tiles.json",
   "world": "manifest.json",
-  "coordinates": "WGS84 geodetic normal cube; ellipsoid metres, sea=0; EGM2008 fade 0-120 m, GEOID12B summit blend 250 m",
+  "hydrography": "water.json",
+  "coordinates": "WGS84 ellipsoid metres, EGM2008 fade |h| 0-120 m, ocean zero, negative ETOPO inland to -500 m with one cell ocean exclusion, Dead Sea north at December 2021 level, GEOID12B summit blend 250 m",
   "attribution": "produced using Copernicus WorldDEM-30 \u00a9 DLR e.V. 2010-2014 and \u00a9 Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
   "processing": "Dyadic normal cube, bilinear heights, signed decimetres, byte planes + zlib. Blue Marble RGBA 2700x1350, 11 area-average levels.",
   "cells": 32,
@@ -97,40 +98,40 @@
   "outputs": {
     "detail.aps4": {
       "bytes": 19712311,
-      "sha256": "06282024322a52cc64aa31b841fc5878b8271c33c51828cf2de5b77729a18f80"
+      "sha256": "0ce0e761d17b7d8d0e9674f676d7ad8ffcbe182036255c8890ea4f08ec92ce75"
     },
     "earth.aps4": {
-      "bytes": 39850262,
-      "sha256": "7ee59b27634a47b34ebb63d739b25508519cf323a938ce60094ec5365f7a8baf"
+      "bytes": 39961577,
+      "sha256": "69caf7ce08db0f090fc5631fc9d978440da5af7cc68543795231df23a2b39fef"
     },
     "face0.aps4": {
-      "bytes": 46491466,
-      "sha256": "df0bbc7049a40ae834168ae3709a9399de0ac995e724317291375120c4288d1b"
+      "bytes": 46622209,
+      "sha256": "02437fa4a3d61783ece2be1846e26cec8c5cd5c065b33669dc36bbbecbffcf4c"
     },
     "face1.aps4": {
-      "bytes": 10364399,
-      "sha256": "d372ba0365fea3af7b67e62a457c1cb1344e6abb2535bed2688cb12d6aa3902a"
+      "bytes": 10423701,
+      "sha256": "40fd591198e5e310e797bc05b3096b2a97e073d0e57f2dc3fd3cb2777e291610"
     },
     "face2.aps4": {
-      "bytes": 46365917,
-      "sha256": "8134576e5e992fd99dad0893c0e6110d9c25d9e3e0f4cdcec2dafe04c2a0913e"
+      "bytes": 46472689,
+      "sha256": "3282cc1e91784b6677c1ae3295d198591c13bb32ae89ad19a492d031004b59f1"
     },
     "face3.aps4": {
-      "bytes": 35983694,
-      "sha256": "dac9af268e4b9d0146c0e101dc06bbc3cb5e4e694a05cca025d595ec30b7a67a"
+      "bytes": 36103538,
+      "sha256": "c0b86cdf34e79fac694dcaa9844f77fb7b59a93fb413d42875cc59633778ca30"
     },
     "face4.aps4": {
-      "bytes": 68087616,
-      "sha256": "70f55fb787017486594505e0eb3dc237fb227010aebc2adc7ca04702228d6e21"
+      "bytes": 68751199,
+      "sha256": "305735de8b58670a9e21f98a6ecd28e5e33e89d218a1046696985f88f014fac2"
     },
     "face5.aps4": {
-      "bytes": 13248151,
-      "sha256": "463a257f455d31aeb2ca0dcbdbc3ddd6f6821796ba1389dee329199a3a0198e9"
+      "bytes": 13270053,
+      "sha256": "e75b093a2db25b7e983c58a73170dc5c76896fecbc5a1d168163f15d7686c87b"
     },
     "world.aps4": {
       "bytes": 4514181,
-      "sha256": "f0f1160921caf0c0da874e5dfd4c3f383f11d85e1119014aa976336f830f09cc"
+      "sha256": "2798883e7efa7a4906b493ba760204ff304fb3b1ec7cb7b9eb33602f9fc84e71"
     }
   },
-  "temporary_bytes": 284617997
+  "temporary_bytes": 285831458
 }

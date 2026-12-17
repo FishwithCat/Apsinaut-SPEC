@@ -187,6 +187,7 @@ impl Viewer {
                     },
                 );
             }
+            KeyM => self.mode.wire = !self.mode.wire,
             KeyI => self.mode.base_image = !self.mode.base_image,
             KeyG => self.mode.grid = !self.mode.grid,
             KeyB => self.mode.empty = !self.mode.empty,
@@ -283,7 +284,10 @@ impl Viewer {
             } else {
                 f.body.name()
             };
-            window.set_title(&format!("Apsinaut   ·   {kind}    {state}  {:.1}s   EV {:+.2}  {:.0}° {}    h {:.2} m    AGL {:.2} m    {:.5}°  {:.5}°    L{} · {} tiles · {} pending    pitch {:.1}°    ×{}    {:.1} ms",
+            let imagery = renderer.imagery().map_or(String::new(), |s| {
+                format!("{} {}/{}", s.label, s.ready, s.wanted)
+            });
+            window.set_title(&format!("Apsinaut   ·   {kind}   {imagery}   {state}  {:.1}s   EV {:+.2}  {:.0}° {}    h {:.2} m    AGL {:.2} m    {:.5}°  {:.5}°    L{} · {} tiles · {} pending    pitch {:.1}°    ×{}    {:.1} ms",
                 f.time,f.pose.photo.ev,f.pose.photo.hfov,if f.pose.photo.clear {"clear"}else {""},p.h,p.h-f.ground,p.lat.to_degrees(),p.lon.to_degrees(),surface.level,surface.visible.len(),surface.pending(),f.pose.pitch.to_degrees(),f.speed,dt*1000.));
             self.title_time = now;
         }

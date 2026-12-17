@@ -1,0 +1,33 @@
+
+running 29 tests
+test atmosphere::tests::eclipse_and_extinction ... ok
+test flight::tests::ground_presets_and_rim_crossing ... ok
+test flight::replay_polar_arc_and_ceiling ... ok
+test bodies::tests::catalog_keeps_shape_and_identity_independent ... ok
+test aps4::tests::signed_decimetres_and_strict_stream_length ... ok
+test flight::tests::horizon_tours ... ok
+test flight::tests::review_views ... ok
+test flight::tests::matched_track_closes_on_same_view ... ok
+test navigation::tests::drag_through_poles_and_date_line ... ok
+test navigation::tests::numeric_entry_rejects_invalid_coordinates ... ok
+test navigation::tests::overview_fits_short_axis_and_scales_with_body ... ok
+test navigation::tests::physical_window_to_internal_pixels ... ok
+test render::mapped::bounded_mip_chain ... ok
+test geo::tests::geodetic_round_trip ... ok
+test render::pages::footprint_drives_requests_across_date_line_and_keeps_ancestors ... ok
+test rocks::tests::identity_version_face_and_coordinates_seed_the_field ... ok
+test review::turn_returns_to_locked_preset ... ok
+test routes::small_body_limb_is_inside_comparison_frame ... ok
+test terrain::airborne_origin_limits_uploads_and_near_ground_roundoff ... ok
+test cache::lru_respects_pins_restart_corruption_and_full_disk ... ok
+test terrain::vertex_cache_handles_reorder_capacity_and_origin ... ok
+test viewer::double_click_excludes_drags_black_bars_and_slow_pairs ... ok
+test water::tests::missing_is_not_sea_and_longitude_wraps ... ok
+test stream::tests::cancel_deduplicate_and_replace_in_flight ... ok
+test tiles::tests::all_stitch_patterns_cover_the_square_once ... ok
+test navigation::tests::signed_crater_pick_and_zoom_interrupt ... ok
+test rocks::tests::metres_and_contact_on_a_small_body ... ok
+test flight::tests::dry_flight_and_manual_descent_keep_signed_ground ... ok
+test surface::tests::procedural_floor_peak_and_seams ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s

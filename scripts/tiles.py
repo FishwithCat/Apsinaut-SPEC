@@ -18,6 +18,7 @@ import numpy as np
 import rasterio
 from rasterio.warp import transform
 import prepare
+import water
 
 CACHE = Path("data/m03")
 OUT = prepare.OUT
@@ -53,7 +54,10 @@ def inputs():
 
 
 def read_sources():
-    global world, egm, island, dem, local_geoid, geoid_transform
+    global world, egm, island, dem, local_geoid, geoid_transform, hydro, lake_level
+    _, shapes = water.sources()
+    hydro = water.raster(shapes, -180, 90, 360, 180, 60)
+    lake_level = json.loads((OUT/"water.json").read_text())["dead_sea"]["ellipsoid_m"]
     with rasterio.open(CACHE/"world.tif") as src:
         assert src.shape == (10800,21600) and src.bounds.left == -180
         world = np.pad(src.read(1), ((0,0),(1,1)), mode="wrap")
@@ -82,18 +86,28 @@ def read_sources():
     assert dem.min() > 0 and dem.max() < 2000
 
 
-def heights(lat, lon):
+def heights(lat, lon, *, regional=True):
     # One sampler at every level, including sibling and face boundaries.
     h = prepare.sample(world, (lon+180)*60+.5, (90-lat)*60-.5)
-    region = (abs(lat-19.55)<.95) & (abs(lon+155.45)<1.05)
+    region = regional & (abs(lat-19.55)<.95) & (abs(lon+155.45)<1.05)
     if region.any():
         la, lo = lat[region], lon[region]
         d = np.maximum(abs(la-19.55)-.85, abs(lo+155.45)-.95)
         z = prepare.sample(island, (lo+157)*3600, (21-la)*3600)
         h[region] += np.clip(1-d*10,0,1)*(z-h[region])
     geoid = prepare.sample(egm, (lon+180)*24, (90-lat)*24)
-    h = np.maximum(0, h) + geoid*np.clip(h/120,0,1)
-    near = (abs(lat-LAT)<.05) & (abs(lon-LON)<.05)
+    # Keep depressions on land. Exclude coastal bathymetry leaking into
+    # coarse mixed cells and the existing clipped regional DSM.
+    x = ((lon+180)*60).astype(int) % 21600
+    y = np.minimum(((90-lat)*60).astype(int), 10799)
+    kind = hydro[y, x]
+    interior = (kind != 1) & ~region & (h >= -500)
+    for i,j in [(1,0),(-1,0),(0,1),(0,-1)]:
+        interior &= hydro[np.clip(y+j,0,10799), (x+i)%21600] != 1
+    h = np.where(interior, h, np.maximum(0, h))
+    h += geoid*np.clip(abs(h)/120,0,1)
+    h[kind == 4] = lake_level
+    near = regional & (abs(lat-LAT)<.05) & (abs(lon-LON)<.05)
     if near.any():
         la, lo = lat[near], lon[near]
         x, y = map(np.asarray,transform("EPSG:4326", "EPSG:32605", lo, la))
@@ -102,7 +116,7 @@ def heights(lat, lon):
         i,j = geoid_transform * (lo+360,la)
         z += prepare.sample(local_geoid,i-.5,j-.5)
         h[near] += np.clip(margin/250,0,1)*(z-h[near])
-    assert np.isfinite(h).all() and h.min() >= 0 and h.max() < 9000
+    assert np.isfinite(h).all() and h.min() >= -650 and h.max() < 9000
     return np.rint(h*10).astype("<i4")
 
 
@@ -267,7 +281,7 @@ def build(folder):
 def manifest(sizes,outputs):
     source = json.loads((OUT/"tiles.json").read_text())
     return dict(config=CONFIG, date=source["date"], sources="tiles.json", world="manifest.json",
-                coordinates=source["coordinates"], attribution=source["attribution"],
+                hydrography="water.json", coordinates="WGS84 ellipsoid metres, EGM2008 fade |h| 0-120 m, ocean zero, negative ETOPO inland to -500 m with one cell ocean exclusion, Dead Sea north at December 2021 level, GEOID12B summit blend 250 m", attribution=source["attribution"],
                 processing="Dyadic normal cube, bilinear heights, signed decimetres, byte planes + zlib. Blue Marble RGBA 2700x1350, 11 area-average levels.",
                 cells=N, levels=sizes, outputs=outputs,
                 temporary_bytes=sum(v["bytes"] for v in outputs.values()))

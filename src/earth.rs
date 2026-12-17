@@ -17,18 +17,11 @@ pub const CHECKPOINTS: &str = include_str!("../assets/checkpoints.csv");
 #[cfg(not(feature = "earth-data"))]
 pub const CHECKPOINTS: &str = "";
 pub const WORLD: &[u8] = asset!("world.png");
-pub const HAWAII: &[u8] = asset!("hawaii.png");
-pub const BASALT: &[u8] = asset!("basalt.png");
-pub const COAST: &[u8] = asset!("coast.png");
-pub const SLOPES: &[u8] = asset!("slopes.png");
+pub const GRAIN: &[u8] = asset!("grain.png");
 pub const WAVES: &[u8] = asset!("waves.png");
 pub const WEATHER: &[u8] = asset!("weather.png");
 pub const COVERAGE: &[u8] = asset!("coverage.png");
 pub const BILLOWS: &[u8] = asset!("billows.r8");
-
-// The optional local enhancement is selected once at launch and only read
-// when the mapped material is active. Procedural bodies never open this file.
-pub static REGION: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 #[derive(Clone)]
 pub struct Options {
@@ -40,6 +33,8 @@ pub struct Options {
     pub interactive: bool,
     pub warm_start: bool,
     pub legacy: bool,
+    pub regional: bool,
+    pub imagery: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -53,10 +48,98 @@ impl Default for Options {
             interactive: false,
             warm_start: false,
             legacy: false,
+            regional: true,
+            imagery: true,
         }
     }
 }
 pub static OPTIONS: std::sync::OnceLock<Options> = std::sync::OnceLock::new();
 pub fn options() -> &'static Options {
     OPTIONS.get_or_init(Options::default)
+}
+
+pub fn hydrography() -> &'static crate::water::Mask {
+    static MASK: std::sync::OnceLock<crate::water::Mask> = std::sync::OnceLock::new();
+    MASK.get_or_init(|| crate::water::Mask::decode(asset!("water.bin")))
+}
+
+pub fn landcover() -> &'static crate::landcover::LandCover {
+    static DATA: std::sync::OnceLock<crate::landcover::LandCover> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| crate::landcover::LandCover::decode(asset!("landcover.bin")))
+}
+
+impl Options {
+    // Installed bundles keep all optional files together. Retain the flat
+    // source tree and older unpacked releases as valid inputs.
+    pub fn region_dir(&self) -> std::path::PathBuf {
+        let pack = self.assets.join("packs/hawaii");
+        if pack.is_dir() {
+            pack
+        } else {
+            self.assets.clone()
+        }
+    }
+    pub fn layer_path(&self, name: &str) -> std::path::PathBuf {
+        if name == "detail.aps4" {
+            self.region_dir().join(name)
+        } else {
+            self.assets.join(name)
+        }
+    }
+    pub fn regional_maps(&self) -> Option<[Vec<u8>; 4]> {
+        if !self.regional {
+            return None;
+        }
+        let dir = self.region_dir();
+        let read = |name: &str, len, crc| {
+            let path = dir.join(name);
+            if path.metadata().ok()?.len() != len {
+                return None;
+            }
+            let bytes = std::fs::read(path).ok()?;
+            (crc32fast::hash(&bytes) == crc).then_some(bytes)
+        };
+        Some([
+            read("hawaii.png", 219139, 0x1795fcbb)?,
+            read("basalt.png", 2730393, 0x6287739a)?,
+            read("coast.png", 205846, 0x0412c9cd)?,
+            read("slopes.png", 9678821, 0x386ab077)?,
+        ])
+    }
+}
+
+// Historic APS4 parents contain downsampled survey values. Restore global
+// samples at *every* shared level, including duplicate edge vertices.
+use crate::tiles::{Key, POINTS};
+pub type BaseGrid = std::collections::HashMap<Key, Vec<i32>>;
+pub fn base_grid(version: u32) -> &'static BaseGrid {
+    static BASE_GRID: std::sync::OnceLock<BaseGrid> = std::sync::OnceLock::new();
+    let bytes: &[u8] = asset!("base_surface.bin");
+    assert_eq!(crate::aps4::word(bytes), version);
+    BASE_GRID.get_or_init(|| {
+        let data = crate::aps4::decompress(&bytes[12..], crate::aps4::word(&bytes[4..]) as usize)
+            .expect("installed base grids");
+        assert_eq!(crc32fast::hash(&data), crate::aps4::word(&bytes[8..]));
+        data.as_chunks::<{ 6 + POINTS * 4 }>()
+            .0
+            .iter()
+            .map(|row| {
+                let key = Key {
+                    face: row[0],
+                    level: row[1],
+                    x: u16::from_le_bytes([row[2], row[3]]) as u32,
+                    y: u16::from_le_bytes([row[4], row[5]]) as u32,
+                };
+                (
+                    key,
+                    row[6..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|v| crate::aps4::word(v) as i32)
+                        .collect(),
+                )
+            })
+            .collect()
+    })
 }

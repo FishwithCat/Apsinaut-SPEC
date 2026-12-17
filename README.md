@@ -8,6 +8,29 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## M1.5 近景材质与夏威夷增强包
+
+解压 [M1.5 离线应用](dist/Apsinaut-M1.5-arm64.zip)，打开 **Apsinaut.app**。默认包含夏威夷增强包。按 **1** 看西缘岩石，**7** 切换低太阳，**T** 沿火山口步行。按 **J** 输入 `47.4,106.5` 浏览蒙古草原，或 `23.2,12.2` 浏览撒哈拉。落地后用 **V** 平视，**F** 照亮当地。岩石和草簇只影响画面与阴影。
+
+[七处地面对照](docs/m15/index.html) · [同轨迹录像](runs/m15/video/comparison.mp4) · [数据、测试和限制](docs/M1.5.md) · [独立增强包](dist/Apsinaut-Hawaii-M1.5.zip)
+
+开发版可直接运行以下命令。回放轨迹固定了太阳和相机，手动跳转的方向可能不同。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --replay docs/m15/steppe.csv --once
+target/release/apsinaut --offline --no-detail
+target/release/apsinaut --offline --review ground
+```
+
+## M1.4 全球影像与水体
+
+解压 [Apsinaut-M1.4-arm64.zip](dist/Apsinaut-M1.4-arm64.zip)，打开 **Apsinaut.app**。默认离线，内置全球底图、独立水体分类和富士山、文昌两处约 10 m 的 Sentinel-2 影像，保留夏威夷增强包。应用采用本机 ad hoc 签名，未做 Apple 公证。
+
+按 **J** 输入 `35.3606,138.7274` 到富士山或 `19.614,110.951` 到文昌。下降到约 12 km 时滚动一下接管，按 **F** 照亮当地。用 **I** 切换高清影像，**M** 查看地形网格。标题栏显示脚下影像来源、标称分辨率和就绪页数。可用 `31.5,35.5` 和 `31.86,35.46` 对比死海与附近低洼陆地。
+
+[同机位滑动对照](docs/m14/index.html) · [实测与复现步骤](docs/M1.4.md) · [影像清单](assets/imagery.json) · [水体清单](assets/water.json)
+
 ## M1.3 全球离线地形与流式加载
 
 解压 [Apsinaut-M1.3-arm64.zip](dist/Apsinaut-M1.3-arm64.zip)，打开 **Apsinaut.app**。全球六面地形细化至 L8，夏威夷局部最高 L20。按 **9** 看整盘，双击山脊下降。标题栏显示脚下层级和待加载组数。全球仍用 60″ 高程和 2700 × 1350 底图，网格加密不会增加原始测量细节。
@@ -92,7 +115,7 @@ target/release/apsinaut --replay runs/my-flight.csv --once
 
 录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，极区在同一局部基底中插值航向，晴空开关在样本时刻切换。源码版在每行末尾写入天体 ID 和数据版本。回放自动选择天体，并在样本处直接切换。自定义天体需提供相同的 `--bodies` 配置。旧九列和十二列轨迹默认指向地球，九列轨迹使用默认摄影设置。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
 
-`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。可选影像包 `hawaii.aps` 与精细地形同目录，读取或校验失败时回退到底图。`--no-detail` 同时停用两者，`--no-imagery` 仅停用影像包。I 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
+`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。全球影像目录 `imagery.idx` 和 `imagery.aps4` 与 `earth.aps4` 同目录，缺页时保留父页或底图。M1.5 安装版将可选文件放在 `assets/packs/hawaii/`，开发版兼容原来的平铺目录。`--no-detail` 关闭夏威夷增强，其他区域的高清影像保留。`--no-imagery` 关闭所有高清影像，保留精细地形和地面材质。两项可叠加。I 和 M 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
 
 ## 验证与打包
 
@@ -104,6 +127,8 @@ target/release/apsinaut --verify
 target/release/apsinaut --verify-switches
 target/release/apsinaut --offline --verify-stream --stream-stats
 python3 scripts/check_stream.py runs/stream-check
+python3 scripts/check_stream.py runs/image-check --imagery
+target/release/apsinaut --offline --review atlas
 target/release/apsinaut --offline --review views
 target/release/apsinaut --offline --review bench
 target/release/apsinaut --bench earth

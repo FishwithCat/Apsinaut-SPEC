@@ -90,7 +90,8 @@ impl Track {
                 } else {
                     catalog.get(name)?
                 };
-                if version.parse::<u32>().map_err(|_| invalid())? != body.layer.version {
+                let version = version.parse::<u32>().map_err(|_| invalid())?;
+                if version != body.layer.version && !(body == EARTH && version == 20261218) {
                     return Err(format!(
                         "dataset version mismatch for {name} at line {}",
                         i + 2
@@ -720,6 +721,8 @@ mod tests {
         let text = String::from_utf8(csv).unwrap();
         assert!(parse(&text.replace("dry-test,1", "dry-test,2")).is_err());
         assert!(parse(&text.replace("dry-test", "missing")).is_err());
+        assert!(parse(&text.replace("earth,2026121801", "earth,20261218")).is_ok());
+        assert!(parse(&text.replace("earth,2026121801", "earth,111")).is_err());
         let track = parse(&text).unwrap();
         assert_eq!(track.sample(0.9), demo(55.));
         assert_eq!(track.sample(1.9), dry);

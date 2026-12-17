@@ -7,7 +7,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-from m11_video import SEGMENTS
+from m11_video import SEGMENTS, poses
 from soak_report import percentile
 
 
@@ -16,7 +16,7 @@ def load(path):
         return list(csv.DictReader(f))
 
 
-def report(out, baseline, candidate, name):
+def report(out, baseline, candidate, name, versions=("M1.0", "M1.1")):
     perf = name == "bench"
     with (out/f"{name}.csv").open("w") as f:
         writer = csv.writer(f)
@@ -27,13 +27,13 @@ def report(out, baseline, candidate, name):
                             + ["median_paired_diff_ms","peak_metal_bytes","over_50ms","budget"])
         else:
             writer.writerow(header + ["opacity","reference","mae","delta_error","delta_p95","delta_max"])
-        for version, root in [("M1.0",baseline),("M1.1",candidate)]:
+        for version, root in zip(versions, (baseline, candidate)):
             rows = load(root/f"{name}.csv")
             assert len(rows) == sum(SEGMENTS.values())
             for segment, count in SEGMENTS.items():
                 group = [r for r in rows if r["segment"] == segment]
                 assert [int(r["frame"]) for r in group] == list(range(count))
-                assert (baseline/f"{segment}.csv").read_bytes() == (candidate/f"{segment}.csv").read_bytes()
+                assert poses((baseline/f"{segment}.csv").read_bytes()) == poses((candidate/f"{segment}.csv").read_bytes())
                 def values(k):
                     return [float(r[k]) for r in group]
                 fields = [version, segment, count]
@@ -51,14 +51,14 @@ def report(out, baseline, candidate, name):
                 writer.writerow(fields)
 
 
-def windows(out, root):
+def windows(out, root, version="20261218", names=("A1","A2","route")):
     with (out/"windows.csv").open("w") as summary, (out/"window-hitches.csv").open("w") as h:
         writer, hitches = csv.writer(summary), csv.writer(h)
         writer.writerow(["name","samples","seconds","hz","p50_ms","p95_ms","p99_ms","over_50ms","closed"])
         hitches.writerow(["name","start_s","interval_ms"])
-        for name in ["A1","A2","route"]:
+        for name in names:
             rows = load(root/f"{name}.csv")
-            assert all(r["body"]=="earth" and r["version"]=="20261218" for r in rows)
+            assert all(r["body"]=="earth" and r["version"]==version for r in rows)
             times = np.array([float(r["seconds"]) for r in rows])
             dt = np.diff(times)*1000
             assert dt.min()>0 and times[0]==0
@@ -111,6 +111,12 @@ def reconstruction(out, views, reference):
 if __name__ == "__main__":
     root, out = map(Path, sys.argv[1:])
     out.mkdir(parents=True, exist_ok=True)
+    if (root/"after/runs/bench.csv").exists():
+        report(out, root/"before/runs", root/"after/runs", "bench", ("M1.3","M1.4"))
+        recordings = root/"native"
+        names = [s for s in ("A1","A2","route","traverse") if (recordings/f"{s}.csv").exists()]
+        windows(out, recordings, "2026121801", names)
+        sys.exit()
     for mode in ["bench","errors"]:
         folder = root/("perf" if mode=="bench" else "errors")/"runs"
         if (folder/f"{mode}.csv").exists():

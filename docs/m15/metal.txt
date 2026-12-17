@@ -1,0 +1,2 @@
+cold 47 covered frames, 1846 requests
+warm 47 covered frames, 4 requests
