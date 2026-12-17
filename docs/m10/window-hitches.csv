@@ -1,0 +1,7 @@
+run,start_seconds,interval_ms
+dry-window,0.034610,110.375542
+dry-window,63.574028,73.217375
+dry-window,71.773956,60.352333
+dry-window,100.121939,60.189583
+dry-replay,0.025753,81.998375
+earth-window,0.031292,378.091834

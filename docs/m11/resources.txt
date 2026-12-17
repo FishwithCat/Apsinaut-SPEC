@@ -1,0 +1,6 @@
+resident_bytes start 441614336 peak 441614336 end 145784832
+footprint_bytes start 873612320 peak 901776440 end 618480480
+metal_bytes start 418267136 peak 418267136 end 418267136
+cache_groups start 394 peak 584 end 584
+pending start 0 peak 1 end 0
+pressure start 1 peak 1 end 1

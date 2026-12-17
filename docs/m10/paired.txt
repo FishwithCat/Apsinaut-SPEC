@@ -1,0 +1,3 @@
+earth.mp4 1600x1000 32.0s 960 samples at 30 fps
+dry-test.mp4 1600x1000 32.0s 960 samples at 30 fps
+960 matched frames, 400 km -> 1.7 m -> 400 km AGL

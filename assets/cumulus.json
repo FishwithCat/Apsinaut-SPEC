@@ -1,0 +1,11 @@
+{
+  "seed": 5102019,
+  "attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "generator": "scripts/cumulus.py",
+  "lift": "GLO-30, see tiles.json, ENE winds, 640 km square centred on survey origin",
+  "billows": "128 cubed periodic, R8, PCG64",
+  "outputs": {
+    "coverage.png": "25be110596c74f19dd9027cfaa7b7401bb63729a0bec575ecdc76ec949ddc462",
+    "billows.r8": "8baa0435d8dd561824e61338df5623960c6223eb8d0322ee8a94e92079d10c69"
+  }
+}

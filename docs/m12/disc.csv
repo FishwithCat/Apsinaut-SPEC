@@ -1,0 +1,3 @@
+body,height_m,limb_px,mesh_px,composite_px,atmosphere_px,target_px,cloud_pixels,halo_pixels
+earth,36000000,0.499725,0.499976,0.499725,0.499936,0.452217,73422,2894
+earth,50000000,0.499264,0.498974,0.499264,0.499996,0.452217,41432,1569

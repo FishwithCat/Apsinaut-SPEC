@@ -1,0 +1,38 @@
+{
+  "source": "https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com/rgbnir/2021/N19/ESA_WorldCover_10m_2021_v200_N19W156_S2RGBNIR.tif",
+  "etag": "d6cdca44dfc738f9b2a5a4ccfcf4c4e9-65",
+  "ranges_sha256": {
+    "0-65536": "91624d1ef6b353392f38a5a6dae75964618ab36910b33853510fd6e5dd3efb9a",
+    "211572419-231726688": "9a77d7555f77e58a5e4b07b59472dd44affa1e7ef2aca8f553842f2556e48e61",
+    "248441301-268557459": "4faf1d29a3621e85a8536b29e5281dec658814c3a0b13d90f627faea31688051",
+    "285302767-308470411": "c034425f4e344b92e621cc1d054935befef68fb338394f27646c938224f51b09",
+    "324576027-346733015": "7a863b9cd17c01fd6c6988ccfebed88e235b09183504261144fe67642d839042",
+    "363145877-385402944": "fb7750475789a1048668ae6130a2e7d48583c5f43feb67c880ad5389ca1f0f58",
+    "401646859-424218462": "0a8a31a79c3852cd9765292174f4012b5b1aa157d1fad3aab27049c2ad726775",
+    "437081400-459627125": "34232dc148e4c35d7bb542e6f866513dfe37d1eb61b99758ea781654854692a0"
+  },
+  "attribution": "ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "license": "CC-BY 4.0 - https://creativecommons.org/licenses/by/4.0/",
+  "bands": "Band 1: B04 (Red), Band 2: B03 (Green), Band 3: B02 (Blue), Band 4: B08 (Infrared)",
+  "period": [
+    "2021-01-01T00:00:00Z",
+    "2021-12-31T23:59:59Z"
+  ],
+  "crs": "EPSG:4326, pixel areas",
+  "bounds_wsen": [
+    -155.512,
+    19.36,
+    -155.0,
+    19.872
+  ],
+  "rgb": "6144 square, 1/12000 degree, 12 levels. Linear reflectance x4, adjusted haze, slope and contrast",
+  "slope": "2048 square, east/north normal from N19_00_W156.tif in tiles.json, EGM2008, 11 levels",
+  "dem_attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "nodata_any_zero": 0,
+  "zero_confidence": 1393195,
+  "partial_confidence": 1971995,
+  "mask": "Heuristic blue and NIR confidence, no classification. Zero falls back to Blue Marble.",
+  "outputs": {
+    "hawaii.aps": "cb24c2788883d5a4e845264489acb7e9d160bd4e979f4d184ed40ffc20dfa515"
+  }
+}

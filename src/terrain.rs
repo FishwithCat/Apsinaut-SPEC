@@ -1,5 +1,6 @@
 use crate::{
     geo::*,
+    planet::BodyView,
     rocks,
     surface::Surface,
     tiles::{Key, POINTS, indices},
@@ -16,41 +17,48 @@ const TILE_BYTES: u64 = (POINTS * 16) as u64;
 
 // All tiles use the same origin so two copies of a shared vertex round
 // identically. Rebase in f64, keeping the final eye correction small.
-pub fn mesh_origin(site: Site, ground: f64) -> DVec3 {
+pub fn mesh_origin(shape: Ellipsoid, site: Site, ground: f64) -> DVec3 {
     // Near the ground preserve centimetre-scale features. Once airborne,
     // allow a few AGLs of travel per cell. At 500 m AGL the maximum
     // half-cell is 512 m, well below a pixel of f32 round-off at that range.
     let clearance = (site.h - ground).max(1.);
     let exponent = (clearance.log2().floor() as i32 + 2).clamp(4, 12);
     let cell = 2f64.powi(exponent);
-    (site.ecef(WGS84) / cell).round() * cell
+    (site.ecef(shape) / cell).round() * cell
 }
 
 #[derive(Default)]
 struct VertexCache {
     origin: DVec3,
     slots: HashMap<Key, usize>,
+    generation: u64,
+    next: usize,
+    changed: Vec<Key>,
 }
 
 impl VertexCache {
     // Append newly visible tiles in one contiguous upload. A new cell or
     // capacity miss invalidates all slots, including off-screen casters.
-    fn prepare(&mut self, origin: DVec3, tiles: &[(Key, usize)]) -> Vec<Key> {
-        if self.origin != origin {
+    fn prepare(&mut self, generation: u64, origin: DVec3, tiles: &[(Key, usize)]) -> Vec<Key> {
+        if self.origin != origin || self.generation != generation {
+            self.generation = generation;
             self.origin = origin;
             self.slots.clear();
+            self.next = 0;
         }
         let mut fresh: Vec<_> = tiles
             .iter()
             .map(|&(k, _)| k)
             .filter(|k| !self.slots.contains_key(k))
             .collect();
-        if self.slots.len() + fresh.len() > SLOTS {
+        if self.next + fresh.len() > SLOTS {
+            self.next = 0;
             self.slots.clear();
             fresh = tiles.iter().map(|&(k, _)| k).collect();
         }
         for &k in &fresh {
-            self.slots.insert(k, self.slots.len());
+            self.slots.insert(k, self.next);
+            self.next += 1;
         }
         fresh
     }
@@ -219,7 +227,7 @@ impl Mesh {
         &self,
         encoder: &mut CommandEncoder,
         queue: &Queue,
-        pose: Pose,
+        view: &BodyView,
         terrain: Option<&Surface>,
         shadows: bool,
         timer: Option<&QuerySet>,
@@ -228,7 +236,8 @@ impl Mesh {
         let mut instances = Vec::new();
         let mut tiles = Vec::new();
         let mut visible = 0;
-        let eye = pose.site.ecef(WGS84);
+        let pose = view.pose;
+        let eye = pose.site.ecef(view.body.shape);
         if let Some(surface) = terrain {
             tiles.extend_from_slice(&surface.visible);
             visible = tiles.len();
@@ -236,7 +245,16 @@ impl Mesh {
                 tiles.extend_from_slice(&surface.casters);
             }
 
-            let fresh = cache.prepare(mesh_origin(pose.site, surface.ground), &tiles);
+            // Invalidate exactly the moving contact patch, including
+            // its final return to the original static vertices.
+            while let Some(k) = cache.changed.pop() {
+                cache.slots.remove(&k);
+            }
+            for k in surface.changing() {
+                cache.slots.remove(&k);
+                cache.changed.push(k);
+            }
+            let fresh = cache.prepare(surface.generation, view.origin, &tiles);
             if let Some(size) = BufferSize::new(fresh.len() as u64 * TILE_BYTES) {
                 let offset = cache.slots[&fresh[0]] as u64 * TILE_BYTES;
                 let mut upload = queue
@@ -253,11 +271,10 @@ impl Mesh {
             }
             if shadows {
                 for &(k, _) in &tiles {
-                    if k.level != 20 {
-                        continue;
-                    }
                     let tile = surface.tile(k);
-                    if tile.points[POINTS / 2].distance_squared(eye) < 25. * 25. {
+                    if !tile.rocks.is_empty()
+                        && tile.points[POINTS / 2].distance_squared(eye) < 25. * 25.
+                    {
                         for rock in &tile.rocks {
                             let p = rock.center - eye;
                             if p.length_squared() < 15. * 15. && instances.len() < MAX_ROCKS {
@@ -361,17 +378,18 @@ fn vertex_cache_handles_reorder_capacity_and_origin() {
             )
         })
         .collect();
-    let origin = mesh_origin(crate::flight::demo(0.).site, 1161.);
-    assert_eq!(cache.prepare(origin, &tiles).len(), SLOTS);
+    let origin = mesh_origin(crate::bodies::WGS84, crate::flight::demo(0.).site, 1161.);
+    assert_eq!(cache.prepare(1, origin, &tiles).len(), SLOTS);
     let mut next = vec![tiles[10], tiles[0]];
     next[0].1 = 15;
-    assert!(cache.prepare(origin, &next).is_empty());
+    assert!(cache.prepare(1, origin, &next).is_empty());
     assert_eq!(cache.slots[&next[0].0], 10);
     next[1].0.y = 1;
-    assert_eq!(cache.prepare(origin, &next).len(), 2);
+    assert_eq!(cache.prepare(1, origin, &next).len(), 2);
     assert_eq!(cache.slots.len(), 2);
-    assert_eq!(cache.prepare(origin + DVec3::X, &next).len(), 2);
+    assert_eq!(cache.prepare(1, origin + DVec3::X, &next).len(), 2);
     assert_eq!(cache.slots[&next[0].0], 0);
+    assert_eq!(cache.prepare(2, origin + DVec3::X, &next).len(), 2);
 }
 
 #[test]
@@ -381,9 +399,9 @@ fn airborne_origin_limits_uploads_and_near_ground_roundoff() {
     for h in 2000..=4000 {
         let site = Site {
             h: h as f64,
-            ..crate::surface::ORIGIN
+            ..crate::bodies::ORIGIN
         };
-        let origin = mesh_origin(site, 1161.);
+        let origin = mesh_origin(crate::bodies::WGS84, site, 1161.);
         if prev != origin {
             changes += 1;
         }
@@ -393,9 +411,10 @@ fn airborne_origin_limits_uploads_and_near_ground_roundoff() {
     for h in [1.7, 1162.7, 4050., 8850.] {
         let site = Site {
             h,
-            ..crate::surface::ORIGIN
+            ..crate::bodies::ORIGIN
         };
-        let delta = site.ecef(WGS84) - mesh_origin(site, h - 1.7);
+        let delta =
+            site.ecef(crate::bodies::WGS84) - mesh_origin(crate::bodies::WGS84, site, h - 1.7);
         assert!(delta.abs().max_element() <= 8.);
         assert!(delta.as_vec3().as_dvec3().distance(delta) < 1e-6);
     }

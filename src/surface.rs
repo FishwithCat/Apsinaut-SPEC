@@ -1,49 +1,59 @@
 //! A cut through six quadtrees. A cached group contains all four children,
 // so replacing a parent is atomic even if the disk read fails halfway through.
-use crate::{geo::*, tiles::*};
+use crate::{geo::*, planet::*, stream::*, tiles::*};
 use bevy_math::DVec3;
 use std::{
     collections::{BinaryHeap, HashMap, HashSet},
     io,
-    path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-pub const ORIGIN: Site = Site {
-    lat: 19.403315589686887_f64.to_radians(),
-    lon: (-155.29243806030556_f64).to_radians(),
-    h: 0.,
-};
 pub const SPLITS: usize = 320;
 const CAPACITY: usize = 768;
-const IN_FLIGHT: usize = 32;
+// Four vertices of 16 bytes per sample in a sibling group.
+const UPLOAD_GROUPS: usize = (2 << 20) / (4 * POINTS * 16);
 const ROOTS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 
-type Group = [Tile; 4];
-type Reply = (Key, io::Result<Group>);
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
 
-pub fn detail_path() -> PathBuf {
-    let local = std::env::current_exe()
-        .unwrap()
-        .with_file_name("assets/detail.tiles");
-    let macos = local.parent().unwrap().parent().unwrap();
-    if macos.ends_with("Contents/MacOS") {
-        macos
-            .parent()
-            .unwrap()
-            .join("Resources/assets/detail.tiles")
-    } else if local.exists() {
-        local
-    } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/detail.tiles")
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    Loading,
+    NoCoverage,
+    Failed,
+    Corrupt,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceQuery {
+    pub height: f64,
+    pub normal: DVec3,
+    pub water: bool,
+    pub error: f64,
+    pub layer: ElevationLayer,
+    pub level: u8,
+    pub status: Readiness,
 }
 
+// Conservative tangent to a shell beneath all terrain. Heights can be
+// negative on a body without a sea. Use the largest radius of curvature.
+fn horizon(body: BodyDefinition, h: f64) -> f64 {
+    let r = body.shape.a.powi(2) / body.shape.b;
+    let height = (h - body.min_height).max(0.);
+    (height * (2. * r + height)).sqrt()
+}
+
+#[derive(Clone, Copy)]
 struct Bounds {
     center: DVec3,
     radius: f64,
     error: f64,
-    high: f64,
+    horizon: f64,
     branch: bool,
 }
 
@@ -53,30 +63,36 @@ struct View {
     horizon: f64,
     up: DVec3,
     pin: bool,
+    target: Option<DVec3>,
+    target_level: u8,
+    ahead: Option<DVec3>,
     slopes: [f64; 2],
     margins: [f64; 2],
     focal: f64,
 }
 
 impl View {
-    fn new(p: Pose) -> Self {
+    fn new(body: BodyDefinition, p: Pose) -> Self {
         let tan = (p.photo.hfov.to_radians() * 0.5).tan();
         let slopes = [tan, tan * HEIGHT as f64 / WIDTH as f64].map(|s| (s * 1000.).ceil() / 1000.);
         Self {
             slopes,
             margins: slopes.map(|s| (s.hypot(1.) * 1000.).ceil() / 1000.),
             focal: 0.5 * WIDTH as f64 / tan,
-            eye: p.site.ecef(WGS84),
+            eye: p.site.ecef(body.shape),
             axes: p.camera(),
             up: p.site.enu()[2],
-            horizon: (p.site.h * (12_800_000. + p.site.h)).sqrt(),
+            horizon: horizon(body, p.site.h),
+            target: None,
+            target_level: ((body.shape.a * 32. / p.site.h.max(1.)).log2().ceil() as u8).max(3),
+            ahead: None,
             pin: p.site.h < 11_000.,
         }
     }
     fn visible(&self, b: &Bounds) -> bool {
         let v = b.center - self.eye;
         let r = b.radius;
-        if v.length() > self.horizon + (b.high * 12_810_000.).sqrt() + r + 200. {
+        if v.length() > self.horizon + b.horizon + r + 200. {
             return false;
         }
         let [right, up, forward] = self.axes;
@@ -104,33 +120,53 @@ impl View {
                 return u32::MAX - 1;
             }
         }
+        if key.level < self.target_level
+            && self.target.is_some_and(|up| Key::at(up, key.level) == key)
+        {
+            return u32::MAX - 2;
+        }
+        let prefetch = || u32::from(self.ahead.is_some_and(|up| Key::at(up, key.level) == key));
         if !self.visible(b) {
-            return 0;
+            return prefetch();
         }
         // Project the measured residual and chord sagitta at the near bound.
         let d = (self.eye.distance(b.center) - b.radius).max(1.);
         let pixels = self.focal * b.error / d;
         if pixels < 1.5 {
-            0
+            prefetch()
         } else {
             (pixels as f32).to_bits()
         }
     }
 }
 
+struct Failure {
+    status: Readiness,
+    attempts: u8,
+    retry: Instant,
+    last: u64,
+}
 struct Resident {
     children: Group,
     last: u64,
 }
 
 pub struct Surface {
+    pub body: BodyDefinition,
+    pub generation: u64,
+    source: Arc<dyn TileSource>,
+    pipeline: Pipeline,
     roots: [Tile; 6],
     bounds: HashMap<Key, Bounds>,
     cache: HashMap<Key, Resident>,
-    requests: SyncSender<Key>,
-    replies: Receiver<Reply>,
-    pending: HashSet<Key>,
-    failed: HashSet<Key>,
+    failed: HashMap<Key, Failure>,
+    wanted: Vec<Key>,
+    previous: Option<DVec3>,
+    pub target: Option<Site>,
+    transition: HashMap<Key, Tile>,
+
+    correction: f64,
+    settling: bool,
     splits: HashSet<Key>,
     pub patterns: [Vec<u32>; 16],
     pub visible: Vec<(Key, usize)>,
@@ -141,60 +177,26 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(path: Option<&Path>) -> Self {
-        let mut source = Source::open(path);
-        let roots = ROOTS.map(|i| source.read(Key::root(i)).expect("embedded root"));
-        let bounds = source
-            .entries
-            .iter()
-            .map(|(&k, e)| {
-                let center = position(k.direction(N / 2, N / 2), (e.low + e.high) * 0.5);
-                let scale = 1. / (1 << k.level) as f64;
-                // The normalisation map on the cube face is 1-Lipschitz.
-                let radius = 6_420_000. * std::f64::consts::SQRT_2 * scale + (e.high - e.low) * 0.5;
-                let sag = (2. * R * scale / N as f64).powi(2) / (4. * R);
-                let branch = source.entries.contains_key(&k.children()[0]);
-                (
-                    k,
-                    Bounds {
-                        center,
-                        radius,
-                        error: e.error + sag,
-                        high: e.high,
-                        branch,
-                    },
-                )
-            })
-            .collect();
-        let (requests, rx) = mpsc::sync_channel::<Key>(IN_FLIGHT);
-        let (tx, replies) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("terrain".into())
-            .spawn(move || {
-                while let Ok(key) = rx.recv() {
-                    let [a, b, c, d] = key.children();
-                    let group = (|| {
-                        Ok([
-                            source.read(a)?,
-                            source.read(b)?,
-                            source.read(c)?,
-                            source.read(d)?,
-                        ])
-                    })();
-                    if tx.send((key, group)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .expect("terrain worker");
-        Self {
+    pub fn new(body: BodyDefinition, path: Option<&Path>) -> Self {
+        let source = body.source(path);
+        let roots = ROOTS.map(|i| source.read(Key::root(i)).expect("validated root"));
+        let pipeline = Pipeline::new(source.clone());
+        let mut surface = Self {
+            body,
+            source,
+            pipeline,
+            generation: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
             roots,
-            bounds,
+            bounds: HashMap::new(),
             cache: HashMap::new(),
-            requests,
-            replies,
-            pending: HashSet::new(),
-            failed: HashSet::new(),
+            wanted: Vec::new(),
+            previous: None,
+            target: None,
+            settling: false,
+            transition: HashMap::new(),
+
+            correction: 0.,
+            failed: HashMap::new(),
             splits: HashSet::new(),
             patterns: std::array::from_fn(indices),
             visible: Vec::new(),
@@ -202,13 +204,52 @@ impl Surface {
             ground: 0.,
             level: 0,
             frame: 0,
+        };
+        for k in ROOTS.map(Key::root) {
+            surface.describe(k, surface.source.summary(k).expect("root summary"))
         }
+        surface
     }
 
-    fn accept(&mut self, (key, reply): Reply) {
-        self.pending.remove(&key);
+    fn describe(&mut self, k: Key, e: Summary) {
+        let shape = self.body.shape;
+        let center = position(shape, k.direction(N / 2, N / 2), (e.low + e.high) * 0.5);
+        let scale = 1. / (1u32 << k.level) as f64;
+        let r = shape.a * shape.a / shape.b;
+        let radius =
+            (r + e.high.max(0.)) * std::f64::consts::SQRT_2 * scale + (e.high - e.low) * 0.5;
+        let sag = r * (scale / N as f64).powi(2);
+        self.bounds.insert(
+            k,
+            Bounds {
+                center,
+                radius,
+                error: e.error + sag,
+                horizon: horizon(self.body, e.high),
+                branch: e.branch,
+            },
+        );
+    }
+
+    fn accept(&mut self, (request, reply): Reply) {
+        let key = request.key;
+        if request.generation != self.generation
+            || request.layer != self.body.layer
+            || !self
+                .pipeline
+                .pending
+                .get(&key)
+                .is_some_and(|t| t.request == request)
+        {
+            return;
+        }
+        self.pipeline.pending.remove(&key);
         match reply {
             Ok(children) => {
+                self.failed.remove(&key);
+                for (child, e) in key.children().into_iter().zip(children.summaries) {
+                    self.describe(child, e)
+                }
                 self.cache.insert(
                     key,
                     Resident {
@@ -218,17 +259,36 @@ impl Surface {
                 );
             }
             Err(e) => {
-                eprintln!("terrain {key:?}: {e}, keeping parent");
-                self.failed.insert(key);
+                let status = match e.kind() {
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Readiness::Corrupt,
+                    io::ErrorKind::NotFound => Readiness::NoCoverage,
+                    _ => Readiness::Failed,
+                };
+                let attempts = self.failed.get(&key).map_or(1, |f| f.attempts + 1);
+                if diagnostics() {
+                    eprintln!("terrain {key:?}: {e}, keeping parent")
+                }
+                self.failed.insert(
+                    key,
+                    Failure {
+                        status,
+                        attempts,
+                        retry: Instant::now() + Duration::from_millis(40 << attempts),
+                        last: self.frame,
+                    },
+                );
             }
         }
     }
 
     pub fn tile(&self, key: Key) -> &Tile {
+        if let Some(tile) = self.transition.get(&key) {
+            return tile;
+        }
         if key.level == 0 {
             &self.roots[key.face as usize]
         } else {
-            &self.cache[&key.parent()].children[((key.y % 2) * 2 + key.x % 2) as usize]
+            &self.cache[&key.parent()].children.tiles[((key.y % 2) * 2 + key.x % 2) as usize]
         }
     }
 
@@ -238,10 +298,7 @@ impl Surface {
         if self.splits.contains(&k) {
             return true;
         }
-        if self.splits.len() >= SPLITS
-            || self.failed.contains(&k)
-            || !self.bounds.get(&k).is_some_and(|b| b.branch)
-        {
+        if self.splits.len() >= SPLITS || !self.bounds.get(&k).is_some_and(|b| b.branch) {
             return false;
         }
         if k.level > 0 {
@@ -263,19 +320,34 @@ impl Surface {
             self.splits.insert(k);
             return true;
         }
-        if self.pending.len() < IN_FLIGHT
-            && !self.pending.contains(&k)
-            && self.requests.try_send(k).is_ok()
-        {
-            self.pending.insert(k);
+        if let Some(f) = self.failed.get_mut(&k) {
+            f.last = self.frame;
+            if f.status != Readiness::Failed || f.attempts >= 3 || Instant::now() < f.retry {
+                return false;
+            }
+        }
+        if self.wanted.len() < IN_FLIGHT && !self.wanted.contains(&k) {
+            self.wanted.push(k)
         }
         false
+    }
+
+    pub fn changing(&self) -> impl Iterator<Item = Key> + '_ {
+        self.transition.keys().copied()
+    }
+
+    fn draw_bounds(&self, k: Key) -> Bounds {
+        let mut bounds = self.bounds[&k];
+        if self.transition.contains_key(&k) {
+            bounds.radius += self.correction.abs();
+        }
+        bounds
     }
 
     // The 16 m contact map has an 8*sqrt(2) m half-diagonal. Allow
     // extra room for texel snapping and the depth clip at +/-64 m.
     pub fn casts_contact(&self, k: Key, eye: DVec3, sun: DVec3) -> bool {
-        let b = &self.bounds[&k];
+        let b = self.draw_bounds(k);
         let delta = b.center - eye;
         delta.dot(sun).abs() <= 64.1 + b.radius
             && delta.cross(sun).length_squared() <= (11.4 + b.radius).powi(2)
@@ -299,24 +371,86 @@ impl Surface {
             for c in k.children() {
                 self.visit(c, view)
             }
-        } else if view.visible(&self.bounds[&k]) {
+        } else if view.visible(&self.draw_bounds(k)) {
             self.visible.push((k, self.mask(k)));
         } else if k.level >= 11
-            && view.eye.distance(self.bounds[&k].center) < 5200. + self.bounds[&k].radius
+            && view.eye.distance(self.bounds[&k].center) < 5200. + self.draw_bounds(k).radius
         {
             self.casters.push((k, self.mask(k)));
         }
     }
 
-    fn contact(&self, p: Site) -> (f64, u8) {
+    /// Test the actual visible cut, including peaks beyond the ellipsoid
+    /// limb and signed terrain below it. A vacuum has no implicit sea.
+    pub fn pick(&self, pose: Pose, pixel: bevy_math::DVec2) -> Option<Site> {
+        let shape = self.body.shape;
+        let eye = pose.site.ecef(shape);
+        let ray = pose.ray(pixel);
+        let reference = shape.intersect(eye, ray);
+        if self.body.analytic() {
+            return reference.map(|t| shape.site(eye + ray * t));
+        }
+        let mut nearest = match self.body.environment.water_m {
+            Some(0.) => reference,
+            Some(h) => Ellipsoid {
+                a: shape.a + h,
+                b: shape.b + h,
+            }
+            .intersect(eye, ray),
+            None => None,
+        }
+        .unwrap_or(f64::INFINITY);
+        for &(key, mask) in &self.visible {
+            let bounds = self.draw_bounds(key);
+            let v = bounds.center - eye;
+            let t = v.dot(ray).clamp(0., nearest);
+            if (v - ray * t).length_squared() <= bounds.radius.powi(2) {
+                self.tile(key)
+                    .trace(eye, ray, &self.patterns[mask], &mut nearest);
+            }
+        }
+        nearest.is_finite().then(|| shape.site(eye + ray * nearest))
+    }
+
+    pub fn query(&self, p: Site) -> Option<SurfaceQuery> {
         let up = p.enu()[2];
         let mut key = Key::at(up, 0);
         while self.splits.contains(&key) {
             key = Key::at(up, key.level + 1)
         }
-        let sample = |k| self.tile(k).ground(p, &self.patterns[self.mask(k)]);
+        let sample = |k| {
+            let (height, normal) = if self.body.analytic() {
+                (0., up)
+            } else {
+                self.tile(k)
+                    .ground(self.body.shape, p, &self.patterns[self.mask(k)])?
+            };
+            let water = self.body.environment.water_m.is_some_and(|h| height <= h);
+            let status = if self.pipeline.pending.contains_key(&k) {
+                Readiness::Loading
+            } else {
+                self.failed.get(&k).map_or(Readiness::Ready, |f| f.status)
+            };
+            Some(SurfaceQuery {
+                height: if water {
+                    self.body.environment.water_m.unwrap()
+                } else {
+                    height
+                },
+                normal: if water { up } else { normal },
+                water,
+                error: if self.body.analytic() {
+                    0.
+                } else {
+                    self.bounds[&k].error
+                },
+                layer: self.body.layer,
+                level: k.level,
+                status,
+            })
+        };
         if let Some(h) = sample(key) {
-            return (h, key.level);
+            return Some(h);
         }
         // A straight ECEF edge can project slightly across its parametric
         // boundary. Follow the adjacent cut in that case.
@@ -327,22 +461,43 @@ impl Surface {
             if self.splits.contains(&other) {
                 for c in other.children() {
                     if let Some(h) = sample(c) {
-                        return (h, c.level);
+                        return Some(h);
                     }
                 }
             } else if let Some(h) = sample(other) {
-                return (h, other.level);
+                return Some(h);
             }
         }
-        (0., key.level)
+        None
     }
 
     pub fn update(&mut self, pose: Pose) {
         self.frame += 1;
-        while let Ok(reply) = self.replies.try_recv() {
+        // Bound newly admitted terrain. Reprojecting existing geometry
+        // after an origin change is separate from streaming admission.
+        for _ in 0..UPLOAD_GROUPS {
+            let Ok(reply) = self.pipeline.replies.try_recv() else {
+                break;
+            };
             self.accept(reply)
         }
-        let view = View::new(pose);
+        let mut view = View::new(self.body, pose);
+        view.target = self.target.map(|t| t.enu()[2]);
+        if !self.settling
+            && let Some(up) = self.previous
+        {
+            let delta = view.up - up;
+            if (1e-16..0.01).contains(&delta.length_squared()) {
+                view.ahead = Some((view.up + delta * 12.).normalize());
+            }
+        }
+        let old = (!self.settling
+            && view.pin
+            && self.previous.is_some_and(|v| v.dot(view.up) > 0.999999))
+        .then(|| self.query(pose.site))
+        .flatten();
+        self.previous = Some(view.up);
+        self.wanted.clear();
         self.splits.clear();
         let mut heap = BinaryHeap::new();
         for k in ROOTS.map(Key::root) {
@@ -361,6 +516,12 @@ impl Surface {
                 }
             }
         }
+        self.pipeline
+            .schedule(self.body.layer, self.generation, &self.wanted);
+        // A failure is quarantined for this visit. Re-entry after the
+        // group leaves the requested cut starts a fresh retry budget.
+        self.failed
+            .retain(|k, f| f.last == self.frame || self.pipeline.pending.contains_key(k));
         if self.cache.len() > CAPACITY {
             let mut ages: Vec<_> = self.cache.values().map(|g| g.last).collect();
             let excess = ages.len() - CAPACITY;
@@ -368,12 +529,20 @@ impl Surface {
             self.cache
                 .retain(|_, g| g.last > cutoff || g.last == self.frame);
         }
-        (self.ground, self.level) = self.contact(pose.site);
+        if self.bounds.len() > CAPACITY * 8 {
+            self.bounds
+                .retain(|k, _| k.level == 0 || self.cache.contains_key(&k.parent()));
+        }
+        self.blend(pose.site, old);
+        if let Some(sample) = self.query(pose.site) {
+            self.ground = sample.height;
+            self.level = sample.level;
+        }
         self.reproject(pose);
     }
 
     pub fn reproject(&mut self, pose: Pose) {
-        let view = View::new(pose);
+        let view = View::new(self.body, pose);
         self.visible.clear();
         self.casters.clear();
         for root in ROOTS.map(Key::root) {
@@ -381,74 +550,175 @@ impl Surface {
         }
     }
 
-    // Wait only at initial placement and deterministic offline captures.
+    // Carry a vertical correction over the contact patch while a finer
+    // mesh arrives. Use the same ECEF function on both copies of every
+    // boundary vertex. Queries, picking and Metal share these exact vertices.
+    fn blend(&mut self, site: Site, old: Option<SurfaceQuery>) {
+        self.transition.clear();
+        let Some(old) = old else {
+            self.correction = 0.;
+            return;
+        };
+        let Some(next) = self.query(site) else {
+            self.correction = 0.;
+            return;
+        };
+        if next.level != old.level {
+            self.correction = old.height - next.height;
+        }
+        self.correction *= 0.72;
+        if self.correction.abs() < 0.001 {
+            self.correction = 0.;
+            return;
+        }
+        let up = site.enu()[2];
+        let anchor = Site {
+            h: next.height,
+            ..site
+        }
+        .ecef(self.body.shape);
+        let cell = 2. * self.body.shape.a / (N << next.level) as f64;
+        let radius = (cell * 3.).max(self.correction.abs() * 2.).max(4.);
+        let delta = |p: DVec3| {
+            let w = (2. - p.distance(anchor) / radius).clamp(0., 1.);
+            up * (self.correction * w * w * (3. - 2. * w))
+        };
+        let mut todo = Vec::from(ROOTS.map(Key::root));
+        while let Some(k) = todo.pop() {
+            let b = &self.bounds[&k];
+            if b.center.distance(anchor) > b.radius + 2. * radius {
+                continue;
+            }
+            if self.splits.contains(&k) {
+                todo.extend(k.children());
+                continue;
+            }
+            let original = self.tile(k);
+            if !original
+                .points
+                .iter()
+                .any(|p| p.distance_squared(anchor) < 4. * radius * radius)
+            {
+                continue;
+            }
+            let mut tile = original.clone();
+            for p in &mut tile.points {
+                *p += delta(*p)
+            }
+            for r in &mut tile.rocks {
+                r.center += delta(r.center)
+            }
+            self.transition.insert(k, tile);
+        }
+    }
+
+    // Only deterministic captures and bounded local placement may wait.
     pub fn settle(&mut self, pose: Pose) {
+        self.settle_for(pose, Duration::from_secs(10))
+    }
+
+    pub fn settle_for(&mut self, pose: Pose, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        self.settling = true;
         loop {
             self.update(pose);
-            if self.pending.is_empty() {
+            if self.pipeline.pending.is_empty() {
+                if let Some(until) = self
+                    .failed
+                    .values()
+                    .filter(|f| f.status == Readiness::Failed && f.attempts < 3)
+                    .map(|f| f.retry)
+                    .min()
+                {
+                    std::thread::sleep(
+                        until
+                            .min(deadline)
+                            .saturating_duration_since(Instant::now()),
+                    );
+                } else if self.wanted.is_empty() {
+                    break;
+                }
+            } else {
+                while !self.pipeline.pending.is_empty() {
+                    let Ok(reply) = self
+                        .pipeline
+                        .replies
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    else {
+                        break;
+                    };
+                    self.accept(reply);
+                }
+            }
+            if Instant::now() >= deadline {
+                eprintln!("terrain settle deadline reached, keeping available cut");
                 break;
             }
-            while !self.pending.is_empty() {
-                let reply = self.replies.recv().expect("terrain worker");
-                self.accept(reply);
-            }
         }
+        self.settling = false;
     }
 
     pub fn cached(&self) -> usize {
         self.cache.len()
     }
 
-    pub fn pending(&self) -> usize {
-        self.pending.len()
+    pub fn failures(&self) -> usize {
+        self.failed.len()
     }
+
+    pub fn pending(&self) -> usize {
+        self.pipeline.pending.len()
+    }
+}
+
+// Pair every emitted boundary segment by exact ECEF endpoints. This
+// checks the entire closed shell, including the hidden side and corners.
+pub fn closed(s: &Surface) {
+    let mut leaves: Vec<_> = ROOTS.map(Key::root).into();
+    let mut edges = HashMap::new();
+    while let Some(k) = leaves.pop() {
+        if s.splits.contains(&k) {
+            leaves.extend(k.children());
+            continue;
+        }
+        let mask = s.mask(k);
+        for (i, n) in k.neighbors().into_iter().enumerate() {
+            assert!(n.neighbors().contains(&k));
+            if k.level > 1 && mask & (1 << i) != 0 {
+                assert!(s.splits.contains(&n.parent().parent()));
+            }
+        }
+        let tile = s.tile(k);
+        for &[_, a, b] in s.patterns[mask].as_chunks::<3>().0 {
+            let (i, j) = (a as usize, b as usize);
+            if (i % SIDE == j % SIDE && (i % SIDE == 0 || i % SIDE == N))
+                || (i / SIDE == j / SIDE && (i / SIDE == 0 || i / SIDE == N))
+            {
+                let mut edge = [i, j].map(|v| tile.points[v].to_array().map(f64::to_bits));
+                edge.sort();
+                *edges.entry(edge).or_insert(0) += 1;
+            }
+        }
+    }
+    assert!(
+        edges.values().all(|&v| v == 2),
+        "unpaired edges: {}",
+        edges.values().filter(|&&v| v != 2).count()
+    );
+    assert!(s.cache.len() <= CAPACITY && s.pending() <= IN_FLIGHT);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bodies::*;
+    #[cfg(feature = "earth-data")]
     use crate::flight::demo;
 
-    // Pair every emitted boundary segment by exact ECEF endpoints. This
-    // checks the entire closed shell, including the hidden side and corners.
-    fn closed(s: &Surface) {
-        let mut leaves: Vec<_> = ROOTS.map(Key::root).into();
-        let mut edges = HashMap::new();
-        while let Some(k) = leaves.pop() {
-            if s.splits.contains(&k) {
-                leaves.extend(k.children());
-                continue;
-            }
-            let mask = s.mask(k);
-            for (i, n) in k.neighbors().into_iter().enumerate() {
-                assert!(n.neighbors().contains(&k));
-                if k.level > 1 && mask & (1 << i) != 0 {
-                    assert!(s.splits.contains(&n.parent().parent()));
-                }
-            }
-            let tile = s.tile(k);
-            for &[_, a, b] in s.patterns[mask].as_chunks::<3>().0 {
-                let (i, j) = (a as usize, b as usize);
-                if (i % SIDE == j % SIDE && (i % SIDE == 0 || i % SIDE == N))
-                    || (i / SIDE == j / SIDE && (i / SIDE == 0 || i / SIDE == N))
-                {
-                    let mut edge = [i, j].map(|v| tile.points[v].to_array().map(f64::to_bits));
-                    edge.sort();
-                    *edges.entry(edge).or_insert(0) += 1;
-                }
-            }
-        }
-        assert!(
-            edges.values().all(|&v| v == 2),
-            "unpaired edges: {}",
-            edges.values().filter(|&&v| v != 2).count()
-        );
-        assert!(s.cache.len() <= CAPACITY && s.pending.len() <= IN_FLIGHT);
-    }
-
+    #[cfg(feature = "earth-data")]
     #[test]
     fn partial_and_settled_cuts_are_closed() {
-        let mut s = Surface::new(Some(&detail_path()));
+        let mut s = Surface::new(EARTH, Some(&detail_path()));
         let mut p = demo(0.);
         s.update(p);
         assert!(s.pending() > 0);
@@ -494,7 +764,7 @@ mod tests {
                 66. => {
                     assert!(s.ground > 100.);
                     p.site.lon *= -1.;
-                    assert!((s.contact(p.site).0 - s.ground).abs() < 1e-6);
+                    assert!((s.query(p.site).unwrap().height - s.ground).abs() < 1e-6);
                 }
                 -90. => assert!((2700.0..2900.).contains(&s.ground)),
                 _ => (),
@@ -502,16 +772,60 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "earth-data")]
+    #[test]
+    fn streaming_contact_and_picking_follow_the_same_closed_mesh() {
+        let mut s = Surface::new(EARTH, None);
+        let mut p = demo(0.);
+        p.site = Site {
+            lat: 35.3606_f64.to_radians(),
+            lon: 138.7274_f64.to_radians(),
+            h: 10000.,
+        };
+        p.pitch = -std::f64::consts::FRAC_PI_2;
+        let mut blended = false;
+        for _ in 0..80 {
+            s.update(p);
+            if !s.transition.is_empty() {
+                if !blended || s.level == 8 && s.correction.abs() > 100. {
+                    closed(&s);
+                    let mut foot = p;
+                    foot.site.h = s.ground + 1.7;
+                    s.reproject(foot);
+                    let hit = s.pick(foot, CENTER).unwrap();
+                    assert!((hit.h - s.ground).abs() < 0.001);
+                }
+                blended = true;
+            }
+            if s.level == 8 && s.transition.is_empty() {
+                break;
+            }
+            if s.pending() > 0 {
+                let reply = s
+                    .pipeline
+                    .replies
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                s.accept(reply);
+            }
+        }
+        assert!(blended && s.transition.is_empty() && s.level == 8);
+        let h = s.ground;
+        s.settle(p);
+        assert_eq!(s.ground, h);
+    }
+
+    #[cfg(feature = "earth-data")]
     #[test]
     fn disabled_missing_and_truncated_detail_keep_base() {
         let p = demo(0.);
-        let mut base = Surface::new(None);
+        let mut base = Surface::new(EARTH, None);
         base.settle(p);
         assert_eq!(base.level, 9);
         assert!(base.ground > 1000.);
         let path =
             std::env::temp_dir().join(format!("apsinaut-missing-{}.tiles", std::process::id()));
-        let mut missing = Surface::new(Some(&path));
+        let mut missing = Surface::new(EARTH, Some(&path));
         missing.settle(p);
         assert_eq!(missing.ground, base.ground);
 
@@ -525,12 +839,95 @@ mod tests {
         out.write_all(&header).unwrap();
         std::io::copy(&mut file.take(size as u64), &mut out).unwrap();
         drop(out);
-        let mut damaged = Surface::new(Some(&path));
+        let mut damaged = Surface::new(EARTH, Some(&path));
         std::fs::remove_file(&path).unwrap();
         damaged.settle(p);
         assert!(!damaged.failed.is_empty());
         assert_eq!(damaged.ground, base.ground);
         assert_eq!(damaged.level, 9);
         closed(&damaged);
+    }
+
+    #[cfg(feature = "earth-data")]
+    #[test]
+    fn late_groups_cannot_cross_twenty_switches() {
+        // Hold a real response until the new worker has queued the same
+        // parent. Also deliver a same-body reply two generations late.
+        let mut surface = Surface::new(EARTH, None);
+        let mut p = demo(0.);
+        p.site = crate::routes::landing(DRY);
+        let key = Key::root(0);
+        let mut delayed = None;
+        for i in 0..20 {
+            surface.update(p);
+            assert!(surface.pipeline.pending.contains_key(&key));
+            let weak = Arc::downgrade(&surface.source);
+            let old = surface.pipeline.pending[&key].request;
+            let reply = loop {
+                let r = surface.pipeline.replies.recv().unwrap();
+                if r.0 == old {
+                    break r;
+                }
+            };
+            assert!(reply.1.is_ok());
+            let next = if i % 2 == 0 { DRY } else { EARTH };
+            surface = Surface::new(next, None);
+            assert!(weak.upgrade().is_none());
+            for face in ROOTS {
+                let tile = surface.tile(Key::root(face));
+                assert_eq!(tile.points.len(), POINTS);
+                assert!((tile.points[POINTS / 2].length() - next.shape.a).abs() < 30000.);
+            }
+            surface.update(p);
+            assert_eq!(surface.query(p.site).unwrap().status, Readiness::Loading);
+            surface.accept(reply);
+            if let Some(stale) = delayed {
+                surface.accept((stale, Err(io::ErrorKind::InvalidData.into())));
+            }
+            delayed = Some(old);
+            assert!(surface.pipeline.pending.contains_key(&key));
+            assert!(surface.cache.is_empty() && surface.failed.is_empty());
+            let current = loop {
+                let r = surface.pipeline.replies.recv().unwrap();
+                if r.0.key == key {
+                    break r;
+                }
+            };
+            surface.accept(current);
+            assert!(surface.cache.contains_key(&key));
+            // Use a fresh view for the next round with pending root work.
+            surface = Surface::new(next, None);
+        }
+    }
+
+    #[test]
+    fn procedural_floor_peak_and_seams() {
+        let mut catalog = Catalog::default();
+        catalog.extend("third,620000,18,1,0").unwrap();
+        for body in [DRY, catalog.get("third").unwrap()] {
+            let mut s = Surface::new(body, None);
+            let mut p = crate::routes::route(0., body);
+            p.site = crate::routes::landing(body);
+            s.update(p);
+            closed(&s);
+            s.settle(p);
+            let hit = s.query(p.site).unwrap();
+            assert_eq!(hit.layer, body.layer);
+            assert_eq!(hit.status, Readiness::Ready);
+            assert_eq!(hit.level, 17);
+            assert!(!hit.water && (hit.height + 1450.).abs() < 0.001);
+            assert!(hit.normal.dot(p.site.enu()[2]) > 0.999);
+            closed(&s);
+            p.site = body
+                .shape
+                .site(DVec3::new(1., 0.018, 0.005).normalize() * body.shape.a);
+            s.settle(p);
+            assert!(s.ground > 2400.);
+            p.site = body.shape.site(DVec3::ONE.normalize() * body.shape.a);
+            s.update(p);
+            closed(&s);
+            s.settle(p);
+            closed(&s);
+        }
     }
 }

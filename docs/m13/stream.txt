@@ -1,0 +1,12 @@
+base first root cut 1.500 ms APS4 cache_hits=0 requests=0 bytes=0 terrain scheduled=655 cancelled=0 peak=13
+fallback first root cut 0.662 ms APS4 cache_hits=0 requests=0 bytes=0 terrain scheduled=637 cancelled=0 peak=13
+version first root cut 0.544 ms APS4 cache_hits=0 requests=6 bytes=96 terrain scheduled=637 cancelled=0 peak=13
+local first root cut 0.568 ms APS4 cache_hits=0 requests=0 bytes=0 terrain scheduled=1773 cancelled=0 peak=32
+cold first root cut 0.560 ms APS4 cache_hits=487 requests=495 bytes=2340438 terrain scheduled=1773 cancelled=0 peak=32
+warm first root cut 0.582 ms APS4 cache_hits=975 requests=0 bytes=0 terrain scheduled=1773 cancelled=0 peak=32
+offline first root cut 0.531 ms APS4 cache_hits=975 requests=0 bytes=0 terrain scheduled=1773 cancelled=0 peak=32
+repair first root cut 0.573 ms APS4 cache_hits=974 requests=2 bytes=8953 terrain scheduled=1773 cancelled=0 peak=32
+fault first root cut 0.616 ms APS4 cache_hits=478 requests=499 bytes=2340725 terrain scheduled=1769 cancelled=1 peak=32
+injected [('slow', 'face1.aps4', 2168411), ('crc', 'face1.aps4', 2156422), ('truncate', 'face1.aps4', 2154650), ('503', 'face1.aps4', 2118885), ('full', 'face1.aps4', 2183367)]
+full-disk first root cut 0.587 ms APS4 cache_hits=0 requests=982 bytes=4674564 terrain scheduled=1773 cancelled=0 peak=32
+unwritable first root cut 0.585 ms APS4 cache_hits=0 requests=982 bytes=4674564 terrain scheduled=1773 cancelled=0 peak=32

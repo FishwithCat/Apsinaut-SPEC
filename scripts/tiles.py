@@ -2,9 +2,12 @@
 # requires-python = ">=3.12"
 # dependencies = ["rasterio==1.5.2", "numpy==2.5.5"]
 # ///
-"""Build nested, independently checked cube tiles. Run after prepare.py."""
+"""Build APS4 from the pinned tiles.json sources. Preserve the APS3 fallback."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+import math
+import tempfile
+import warnings
+from contextlib import ExitStack
 from pathlib import Path
 import json
 import struct
@@ -100,7 +103,7 @@ def heights(lat, lon):
         z += prepare.sample(local_geoid,i-.5,j-.5)
         h[near] += np.clip(margin/250,0,1)*(z-h[near])
     assert np.isfinite(h).all() and h.min() >= 0 and h.max() < 9000
-    return np.rint(np.minimum(h,6000)*10 + np.maximum(h-6000,0)).astype("<u2")
+    return np.rint(h*10).astype("<i4")
 
 
 def coords(face, level, x, y):
@@ -111,88 +114,174 @@ def coords(face, level, x, y):
     return np.degrees(np.arctan2(c,np.hypot(a,b))), np.degrees(np.arctan2(b,a))
 
 
+CONFIG = json.loads(Path(__file__).with_name("coverage.json").read_text())
+R = 6399594.  # upper bound on the WGS84 radius of curvature
+ROW = struct.Struct("<fffQIIQI")  # error, low, high, block and child page
+HEADER = struct.Struct("<4sI4sI")
+
+
+def depth(region):
+    # Limit the distance to the nearest grid sample (half a cell
+    # diagonal), stopping at native source spacing. Propagate measured
+    # vertical residuals independently for runtime screen-space LOD.
+    if min(region["source_m"],region["max_error_m"]) <= 0:
+        raise ValueError("Expected positive metric resolution and tolerance")
+    spacing = max(region["source_m"], math.sqrt(2)*region["max_error_m"])
+    return min(20, max(0, math.ceil(math.log2(2*R/N/spacing))))
+
+
 def children(face, level, x, y):
-    if level >= 20 or (level >= 6 and face != 1):
-        return []
-    if level >= 6:
-        # Only -X covers Hawaiʻi. Test the centre plus a conservative
-        # half-diagonal so refinement always includes complete sibling groups.
-        u,v = ((i*2+1)/(1<<level)-1 for i in (x,y))
-        lon = np.degrees(np.arctan2(u,-1.))
-        lat = np.degrees(np.arctan2(v,np.hypot(1,u)))
-        pad = 90/(1<<level)
-        if level < 13:
-            if abs(lat-19.55) > .82+pad or abs(lon+155.45) > .8+pad:
-                return []
+    return [(face, level+1, 2*x+i, 2*y+j) for j in range(2) for i in range(2)]
+
+
+def intersects(key, bounds):
+    west,south,east,north = bounds
+    if south == -90 and north == 90 and east-west == 360:
+        return True
+    face,level,x,y = key
+    u,v = ((i*2+1)/(1<<level)-1 for i in (x,y))
+    a,b,c = (1-2*(face%2),u,v)
+    for _ in range(face//2):
+        a,b,c = c,a,b
+    lat = math.degrees(math.atan2(c,math.hypot(a,b)))
+    lon = math.degrees(math.atan2(b,a))
+    pad = math.degrees(math.sqrt(2)/(1<<level))
+    if lat+pad < south or lat-pad > north:
+        return False
+    if abs(lat)+pad >= 90:
+        return True
+    span = pad/math.cos(math.radians(abs(lat)+pad))
+    width = east-west if east >= west else east-west+360
+    return abs((lon-west-width/2+180)%360-180) <= span+width/2
+
+
+def neighbors(key):
+    face,l,x,y = key
+    n = 1<<l
+    for i,j in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+        if 0 <= i < n and 0 <= j < n:
+            yield face,l,i,j
         else:
-            radius = .025 if level < 17 else [.005,.0025,.0012][level-17]
-            if max(abs(lat-LAT),abs(lon-LON)) > radius+pad:
-                return []
-    return [(2*x+i,2*y+j) for j in range(2) for i in range(2)]
+            d = [(1-2*(face%2))*n, 2*i+1-n, 2*j+1-n]
+            k = face//2
+            d = d[-k:]+d[:-k]
+            axis = max(range(3),key=lambda a:abs(d[a]))
+            coord = lambda a: min(n-1,(d[a%3]+n+1)*n//(2*n+2))
+            yield axis*2+int(d[axis]<0),l,coord(axis+1),coord(axis+2)
 
 
-def metres(a):
-    h = a.astype(float)
-    return np.minimum(h,60000)*.1 + np.maximum(h-60000,0)
+def plan():
+    splits = set()
+    for region in CONFIG["regions"]:
+        level = depth(region)
+        todo = [(f,0,0,0) for f in range(6)]
+        while todo:
+            key = todo.pop()
+            if key[1] < level and intersects(key,region["bounds"]):
+                splits.add(key)
+                todo.extend(children(*key))
+    # A split needs a same-level neighbour on every edge, including
+    # across faces. Close this set from the leaves up.
+    todo = list(splits)
+    while todo:
+        key = todo.pop()
+        if key[1]:
+            for f,l,x,y in neighbors(key):
+                parent = (f,l-1,x//2,y//2)
+                if parent not in splits:
+                    splits.add(parent)
+                    todo.append(parent)
+    return splits
 
 
-def build():
-    # Each 2x2 group of child samples estimates its parent's geometric error.
-    # The centre in the renderer's eight-triangle fan is a grid point.
-    entries = {}
+def build(folder):
+    splits = plan()
     sizes = {}
-    packs = [(CACHE/f"{s}.blocks").open("wb") for s in ("base","detail")]
-    for face in range(6):
-        keys = [(0,0)]
-        level = 0
-        while keys:
-            print(face,level,len(keys),flush=True)
-            sizes[level] = sizes.get(level,0)+len(keys)
-            for start in range(0,len(keys),128):
-                batch = keys[start:start+128]
-                lat,lon = coords(face,level,*np.array(batch).T)
-                tiles = heights(lat,lon)
-                h = metres(tiles)
-                error = np.maximum.reduce([
-                    abs(h[:,:,1::2]-(h[:,:,0:-1:2]+h[:,:,2::2])*.5).max((1,2)),
-                    abs(h[:,1::2,:]-(h[:,0:-1:2,:]+h[:,2::2,:])*.5).max((1,2)),
-                    abs(h[:,1::2,1::2]-(h[:,0:-1:2,0:-1:2]+h[:,2::2,2::2]+
-                                       h[:,0:-1:2,2::2]+h[:,2::2,0:-1:2])*.25).max((1,2))])
-                for (x,y),tile,err,z in zip(batch,tiles,error,h):
-                    if level:
-                        parent = entries[face,level-1,x//2,y//2]
-                        parent[0] = max(parent[0],err)
-                    data = zlib.compress(tile.tobytes(),4) if tile.any() else b""
-                    packs[int(level>9)].write(data)
-                    entries[face,level,x,y] = [0.,float(z.min()),float(z.max()),len(data),zlib.crc32(data)]
-            keys = [child for x,y in keys for child in children(face,level,x,y)]
-            level += 1
-    for f in packs:
-        f.close()
-    for (face,l,x,y), (err,low,high,_,_) in reversed(entries.items()):
-        if l:
-            p = entries[face,l-1,x//2,y//2]
-            p[0],p[1],p[2] = max(p[0],err),min(p[1],low),max(p[2],high)
-    files = {}
-    for detail,name in enumerate(("base","detail")):
-        index = b"".join(struct.pack("<BBIIfffHI",*key,*v) for key,v in entries.items()
-                         if (key[1]>9)==detail)
-        path = OUT/(name+".tiles")
-        with path.open("wb") as f:
-            f.write(struct.pack("<4sII",b"APS3",len(index),zlib.crc32(index)))
-            f.write(index)
-            f.write(Path(packs[detail].name).read_bytes())
-        Path(packs[detail].name).unlink()
-        files[path.name] = dict(bytes=path.stat().st_size,sha256=prepare.digest(path))
-    return sizes,files
+    version = CONFIG["version"]
+    def new(name, layer, crc=0):
+        f = stack.enter_context((folder/name).open("wb"))
+        f.write(HEADER.pack(b"APS4",version,layer,crc))
+        return f
+    with ExitStack() as stack:
+        index = new("earth.aps4",b"ROOT")
+        index.write(bytes(6*ROW.size))
+        detail = new("detail.aps4",b"DETL")
+        roots = []
+        for face in range(6):
+            base = new(f"face{face}.aps4",f"DEM{face}".encode())
+            keys = [(face,0,0,0)]
+            entries = {}
+            while keys:
+                level = keys[0][1]
+                output = index if level <= 6 else base if level <= 9 else detail
+                print(face,level,len(keys),flush=True)
+                sizes[level] = sizes.get(level,0)+len(keys)
+                for start in range(0,len(keys),128):
+                    batch = keys[start:start+128]
+                    lat,lon = coords(face,level,*np.array(batch).T[2:])
+                    tiles = heights(lat,lon)
+                    h = tiles.astype(float)*.1
+                    error = np.maximum.reduce([
+                        abs(h[:,:,1::2]-(h[:,:,0:-1:2]+h[:,:,2::2])*.5).max((1,2)),
+                        abs(h[:,1::2,:]-(h[:,0:-1:2,:]+h[:,2::2,:])*.5).max((1,2)),
+                        abs(h[:,1::2,1::2]-(h[:,0:-1:2,0:-1:2]+h[:,2::2,2::2]+
+                                           h[:,0:-1:2,2::2]+h[:,2::2,0:-1:2])*.25).max((1,2))])
+                    for key,tile,err,z in zip(batch,tiles,error,h):
+                        if level:
+                            _,_,x,y = key
+                            parent = entries[face,level-1,x//2,y//2]
+                            parent[0] = max(parent[0],err)
+                        # Byte shuffle signed decimetres before deflate.
+                        data = zlib.compress(tile.view("u1").reshape(-1,4).T.tobytes(),4) if tile.any() else b""
+                        entries[key] = [0.,float(z.min()),float(z.max()),output.tell(),len(data),zlib.crc32(data),0,0]
+                        output.write(data)
+                keys = [c for k in keys if k in splits for c in children(*k)]
+            for key,e in reversed(entries.items()):
+                if key in splits:
+                    page = b"".join(ROW.pack(*entries[c]) for c in children(*key))
+                    e[6:] = index.tell(),zlib.crc32(page)
+                    index.write(page)
+                _,l,x,y = key
+                if l:
+                    p = entries[face,l-1,x//2,y//2]
+                    p[:3] = max(p[0],e[0]),min(p[1],e[1]),max(p[2],e[2])
+                else:
+                    roots.append(ROW.pack(*e))
+        index.seek(0)
+        index.write(HEADER.pack(b"APS4",version,b"ROOT",zlib.crc32(b"".join(roots))))
+        index.writelines(roots)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", rasterio.errors.NotGeoreferencedWarning)
+            with rasterio.open(OUT/"world.png") as src:
+                assert src.shape == (1350,2700) and src.count == 4
+                maps = new("world.aps4",b"RGBA")
+                for l in range(11):
+                    image = src.read(out_shape=(4,1350>>l,2700>>l),
+                                     resampling=rasterio.enums.Resampling.average)
+                    data = zlib.compress(image.transpose(1,2,0).tobytes(),4)
+                    maps.write(struct.pack("<II",len(data),zlib.crc32(data)))
+                    maps.write(data)
+    return sizes
+
+
+def manifest(sizes,outputs):
+    source = json.loads((OUT/"tiles.json").read_text())
+    return dict(config=CONFIG, date=source["date"], sources="tiles.json", world="manifest.json",
+                coordinates=source["coordinates"], attribution=source["attribution"],
+                processing="Dyadic normal cube, bilinear heights, signed decimetres, byte planes + zlib. Blue Marble RGBA 2700x1350, 11 area-average levels.",
+                cells=N, levels=sizes, outputs=outputs,
+                temporary_bytes=sum(v["bytes"] for v in outputs.values()))
 
 
 if __name__ == "__main__":
-    files = inputs()
+    inputs()
+    assert prepare.digest(OUT/"world.png") == json.loads((OUT/"manifest.json").read_text())["outputs"]["world.png"]
     read_sources()
-    sizes,outputs = build()
-    report = dict(date=date.today().isoformat(), attribution=NOTICE,
-                  sources="NOAA NCEI ETOPO 2022 doi:10.25921/fd45-gt74, NGA EGM2008, Copernicus GLO-30, USGS 3DEP HI_Volcano_2019_D19, NOAA NGS GEOID12B",
-                  coordinates="WGS84 geodetic normal cube; ellipsoid metres, sea=0; EGM2008 fade 0-120 m, GEOID12B summit blend 250 m",
-                  cells=N, levels=sizes,outputs=outputs,inputs=files)
-    (OUT/"tiles.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+    with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+        folder = Path(temp)
+        sizes = build(folder)
+        outputs = {p.name:dict(bytes=p.stat().st_size,sha256=prepare.digest(p)) for p in sorted(folder.iterdir())}
+        report = manifest(sizes,outputs)
+        for p in folder.iterdir():
+            p.replace(OUT/p.name)
+        (OUT/"aps4.json").write_text(json.dumps(report,indent=2)+"\n")

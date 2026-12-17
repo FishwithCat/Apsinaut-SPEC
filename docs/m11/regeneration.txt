@@ -1,0 +1,21 @@
+sentinel
+        0.34 real         0.11 user         0.16 sys
+           110428160  maximum resident set size
+           100024896  peak memory footprint
+391784	data/m11
+region
+       12.32 real        10.72 user         0.60 sys
+          1443282944  maximum resident set size
+          1638156016  peak memory footprint
+391784	data/m11
+cumulus
+        6.41 real         5.86 user         0.20 sys
+           444088320  maximum resident set size
+           416777080  peak memory footprint
+391784	data/m11
+check_region
+        2.39 real         2.16 user         0.13 sys
+           777486336  maximum resident set size
+           752419944  peak memory footprint
+391784	data/m11
+all-identical

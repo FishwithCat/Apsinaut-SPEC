@@ -17,132 +17,32 @@
 
 @group(0) @binding(15) var weather: texture_2d<f32>;
 @group(0) @binding(16) var clouds: texture_2d<f32>;
+@group(0) @binding(17) var coverage_map: texture_2d<f32>;
+@group(0) @binding(18) var ortho: texture_2d<f32>;
+@group(0) @binding(19) var aspect: texture_2d<f32>;
+@group(0) @binding(20) var oblique: sampler;
 
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return vec4f(vec2f(f32(i & 1u), f32(i >> 1u)) * 4. - 1., 0., 1.);
-}
-
-fn extinction_at(h: f32) -> vec3f {
-    return vec3f(0.0058,0.0135,0.0331)*exp(-h/8.) + 0.0044*exp(-h/1.2)
-        + vec3f(0.00065,0.00188,0.000085)*max(0.,1.-abs(h-25.)/15.);
-}
-
-fn sun_filter(h: f32, mu: f32) -> vec3f {
-    let horizon = -sqrt(h*(12742.+h))/(6371.+h);
-    let visible = smoothstep(-0.00465,0.00465,mu-horizon);
-    if visible==0. {return vec3f(0.);}
-    let elevation = max(horizon+0.000001,mu);
-    // Verification only: integrate the sun path directly instead of using
-    // the table. Camera integration and exposure are identical in both runs.
-    if f.forward_mask.w<0. {
-        let r = 6371.+h;
-        let b = r*elevation;
-        if b<0. && b*b>h*(r+6371.) {return vec3f(0.);}
-        let ds = (sqrt(max(0.,b*b+(100.-h)*(6471.+r)))-b)/48.;
-        var tau = vec3f(0.);
-        for(var i=0;i<48;i++) {
-            let t = (f32(i)+0.5)*ds;
-            let alt = sqrt(r*r+t*(t+2.*b))-6371.;
-            tau += extinction_at(alt);
-        }
-        return visible*exp(-ds*tau);
+// Joint bilateral upsampling at ridges. Away from the silhouette a single
+// bilinear fetch suffices. Depth is reciprocal forward distance in metres.
+fn reconstruct(pixel: vec2f, z: f32, dz: f32) -> vec4f {
+    if f.weather.x==0. || f.weather.w==3. {return vec4f(0.);}
+    let uv = pixel/vec2f(1600.,1000.);
+    let linear = textureSampleLevel(clouds,linear_sampler,uv,0.);
+    if f.weather.w==2. || f.weather.w==8. || f.weather.w==5. || dz<max(1e-10,z*.01) {return linear;}
+    let pos = pixel*.5-.5;
+    let fxy = fract(pos);
+    var sum = vec4f(0.);
+    var total = 0.;
+    for (var i=0;i<4;i++) {
+        let offset = vec2i(i&1,i>>1);
+        let q = clamp(vec2i(floor(pos))+offset,vec2i(0),vec2i(799,499));
+        let other = textureLoad(depth,2*q+1,0);
+        let bilinear = 1.-abs(vec2f(offset)-fxy);
+        let w = bilinear.x*bilinear.y*(1.-smoothstep(.015,.08,abs(other-z)/max(z,1e-10)));
+        sum += textureLoad(clouds,q,0)*w;
+        total += w;
     }
-    let uv = sqrt(vec2f((elevation-horizon)/(1.-horizon),h*0.01));
-    let size = vec2f(textureDimensions(sunlight));
-    return visible*textureSampleLevel(sunlight,linear_sampler,(uv*(size-1.)+0.5)/size,0.).rgb;
-}
-
-// Single scattering. The atmosphere is a family of scaled ellipsoids. Keep
-// the small residual of Q(p)-1 throughout, including for grazing rays.
-fn air(ray: vec3f, qr: vec3f, a: f32, b: f32, end: f32, source: vec3f, cloud: vec4f) -> vec3f {
-    let radius = f.sun.w*0.001;
-    let top = 100./radius;
-    let disc = b*b-a*(f.g_c.w-top*(2.+top));
-    if disc <= 0. { return source; }
-    let entry = max(0.,(b-sqrt(disc))/a);
-    let exit = min(end,(b+sqrt(disc))/a);
-    if exit<=entry {return source;}
-    let mu = dot(ray,f.sun.xyz);
-    let phase_r = 0.05968*(1.+mu*mu);
-    let phase_m = 0.0315*pow(max(0.01,1.6084-1.56*mu),-1.5);
-    var light = vec3f(0.);
-    var trans = vec3f(1.);
-    let closest = clamp(b/a,entry,exit);
-    let span = exit-entry;
-    let cloud_t = cloud.w/(max(cloud.z,1e-6)*radius);
-    let cloud_n = normalize(f.g_c.xyz+cloud_t*qr);
-    let day = dot(cloud_n,f.sun.xyz);
-    let sunlit = sun_filter(3.,day);
-    let ambient = vec3f(0.84,1.02,1.26)*smoothstep(-0.065,0.32,day);
-    let lit = cloud.x*ambient+cloud.y*sunlit*(1.92+2.1*pow(max(mu,0.),12.));
-    // Clip the half-resolution integral at full-resolution silhouettes.
-    let amount = smoothstep(-0.16,0.16,(end-cloud_t)*radius)
-        * (1.-0.85*smoothstep(80.,350.,cloud_t*radius)*smoothstep(0.045,0.13,0.13-abs(dot(cloud_n,ray))));
-    let opacity = cloud.z*amount;
-    var front = vec3f(1.);
-    // Preserve integration density through the twilight terminator.
-    let count = select(12,3,span*radius<2.);
-    // Quadratic distribution on either side of closest approach.
-    let first = -sqrt(max(0.,closest-entry));
-    let last = sqrt(max(0.,exit-closest));
-    var left = entry;
-    for(var i=0; i<count; i++) {
-        let u = mix(first,last,f32(i+1)/f32(count));
-        let right = closest+u*abs(u);
-        let t = (left+right)*0.5;
-        let ds = (right-left)*radius;
-        let before = clamp((cloud_t-left)/max(1e-10,right-left),0.,1.);
-        left = right;
-        let q = f.g_c.w+t*(a*t-2.*b);
-        let h = max(0.,radius*q/(1.+sqrt(1.+q)));
-        let cosine = dot(normalize(f.g_c.xyz+t*qr),f.sun.xyz);
-        let solar = sun_filter(h,cosine);
-        let rayleigh = vec3f(0.0058,0.0135,0.0331)*exp(-h/8.);
-        let mie = 0.0044*exp(-h/1.2);
-        let extinction = max(extinction_at(h),vec3f(1e-8));
-        let attenuation = exp(-extinction*ds);
-        let scattering = rayleigh*phase_r+mie*(0.9*phase_m);
-        let diffuse = vec3f(0.035,0.06,0.105)*smoothstep(-0.08,0.32,cosine)*exp(-h/16.);
-        light += trans*(1.-opacity*(1.-before))*(solar+diffuse)*scattering*((1.-attenuation)/extinction);
-        front *= mix(vec3f(1.),attenuation,before);
-        trans *= attenuation;
-    }
-    let sky_weight = 1.-smoothstep(0.,0.86,b);
-    return source*trans*(1.-opacity) + lit*amount*front + mix(vec3f(3.5,4.,5.),vec3f(7.,8.4,10.2),sky_weight)*light;
-}
-
-fn hash(p: vec3f) -> f32 {
-    var q = fract(p*vec3f(0.1031,0.1030,0.0973));
-    q += dot(q,q.yzx+33.33);
-    return fract((q.x+q.y)*q.z);
-}
-fn noise(p: vec3f) -> f32 {
-    let i = floor(p);
-    let d = fract(p);
-    let u = d*d*(3.-2.*d);
-    let x = vec3f(1.,0.,0.);
-    let y = x.zxy;
-    let z = x.yzx;
-    return mix(mix(mix(hash(i),hash(i+x),u.x),mix(hash(i+y),hash(i+x+y),u.x),u.y),
-               mix(mix(hash(i+z),hash(i+x+z),u.x),mix(hash(i+y+z),hash(i+x+y+z),u.x),u.y),u.z);
-}
-
-// Visibility is evaluated against the geometric normal, before bump mapping.
-fn visibility(p: vec3f, normal: vec3f) -> f32 {
-    if f.summit.w==0. {return 1.;}
-    let far = light_clip(p+normal*1.3,true);
-    let uv = far.xy*vec2f(0.5,-0.5)+0.5;
-    let wide = textureSampleCompareLevel(cliffs,shadow_sampler,uv,far.z+0.4/8192.);
-    let weight = 1.-smoothstep(0.85,0.99,max(abs(far.x),abs(far.y)));
-    var shade = mix(1.,wide,weight);
-    if dot(p,p)<225. {
-        let small = light_clip(p+normal*0.007,false);
-        let st = small.xy*vec2f(0.5,-0.5)+0.5;
-        let direct = textureSampleCompareLevel(contacts,shadow_sampler,st,small.z+0.002/128.);
-        let inside = 1.-smoothstep(0.82,0.99,max(abs(small.x),abs(small.y)));
-        shade = min(shade,mix(1.,direct,inside));
-    }
-    return mix(shade,1.,smoothstep(3800.,5500.,length(f.offset.xyz)));
+    return select(linear,sum/max(total,1e-6),total>.01);
 }
 
 // Short horizon samples for diffuse occlusion at the foot of stones.
@@ -238,13 +138,16 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     }
     let half_vec = normalize(f.sun.xyz-ray);
     let nh = clamp(dot(half_vec,wave),0.,1.);
-    let sigma = 0.004 + slick*0.016;
-    let reflection = exp((nh*nh-1.)/sigma)/sigma;
-    let glint = reflection*0.32 + 1.2*pow(nh,32.);
+    let east = normalize(vec3f(-n.y,n.x,0.)+vec3f(1e-6,0.,0.));
+    let wind = normalize(east+.38*cross(n,east));
+    let across = dot(half_vec,cross(wave,wind));
+    let sigma = .006+slick*.021;
+    let reflection = exp((nh*nh-1.-.56*across*across)/sigma)/sigma;
+    let glint = reflection*.25+.85*pow(nh,29.);
     let sky = mix(vec3f(0.52,0.93,1.45),vec3f(1.4,1.65,1.85),pow(1.-facing,3.));
-    let body = mix(vec3f(0.0012,0.014,0.039)*(0.59+0.8*slick),vec3f(0.006,0.12,0.135),shelf);
+    let body = mix(vec3f(.001,.014,.042)*(.32+1.15*slick),vec3f(0.006,0.12,0.135),shelf);
     return body*(ambient+solar*max(0.,day))*(1.-fresnel)
-        + fresnel*(sky*ambient + solar*glint*smoothstep(0.,0.12,day));
+        + fresnel*(sky*ambient*(.73+.43*slick) + solar*glint*smoothstep(0.,0.12,day));
 }
 
 @fragment fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
@@ -253,7 +156,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     let qr = ray * vec3f(1., 1., f.right_qz.w);
     let a = dot(ray,qr);
     let b = -dot(ray,f.g_c.xyz);
-    let d = b*b - a*f.g_c.w;
+    let d = discriminant(ray,a,b);
     let hit = b>0. && d>=0.;
     if f.forward_mask.w>1.5 && f.forward_mask.w<2.5 {
         // Read mesh coverage before analytic sea compositing.
@@ -268,8 +171,8 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     var source = vec3f(1.,0.92,0.78)*(disc*36.+0.42*exp(-separation*56.));
     let z = textureLoad(depth,vec2i(pixel.xy),0);
     let mesh_t = NEAR/(max(z,1e-12)*dot(ray,f.forward_mask.xyz)*f.sun.w);
-    let sea_t = select(4., f.g_c.w/max(b+sqrt(max(0.,d)),1e-8),hit);
-    let ground = z>0. && mesh_t<sea_t;
+    let sea_t = select(0., f.g_c.w/max(b+sqrt(max(0.,d)),1e-8),hit);
+    let ground = z>0. && (!hit || mesh_t<sea_t);
     if f.forward_mask.w==3. {
         // Stone ID, direct shadow and reciprocal forward distance (sRGB).
         if !ground {return vec4f(0.,0.,0.,1.);}
@@ -278,21 +181,38 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         return vec4f(select(0.,1.,data.a<0.5),1.-shade,z/NEAR,1.);
     }
     let t = select(sea_t,mesh_t,ground);
+    if f.forward_mask.w==4. {
+        // Verification only: final coverage, atmosphere and the visible
+        // fragment nearest the supplied camera-relative anchor.
+        let top = TOP*1000./f.sun.w;
+        let shell = b>0. && d+a*top*(2.+top)>=0.;
+        let delta = ray*(t*f.sun.w)-f.wave_origin.xyz;
+        let match_radius = t*f.sun.w*f.offset.w/800.;
+        let anchor = (hit || ground) && length(delta)<match_radius;
+        return vec4f(select(0.,1.,hit || ground),select(0.,1.,shell),
+                     select(0.,1.,anchor),1.);
+    }
     let normal = f.g_c.xyz+t*qr;
     let n = normalize(normal);
     let deg = vec2f(atan2(n.y,n.x),asin(clamp(n.z,-1.,1.))) * 57.29578;
     let width = max(fwidth(deg),vec2f(1e-6));
+    let dz = fwidth(z);
+    let ortho_uv = (deg-vec2f(-155.512,19.872))/vec2f(.512,-.512);
+    let du = dpdx(ortho_uv);
+    let dv = dpdy(ortho_uv);
     if hit || ground {
         let q = f.g_c.w+t*(a*t-2.*b);
         let h = max(0.,q*0.5*f.sun.w);
         let day = dot(n,sun);
         let solar = sun_filter(h*0.001,day)*cloud_shadow(f.offset.xyz+ray*(t*f.sun.w),h*0.001,day,t*f.sun.w);
-        let ambient = vec3f(0.21,0.29,0.43)*smoothstep(-0.075,0.24,day);
+        let ambient = vec3f(0.21,0.29,0.43)*mix(1.,.86,smoothstep(3000.,25000.,t*f.sun.w))*smoothstep(-0.075,0.24,day);
         let uv = deg/vec2f(360.,-180.)+0.5;
-        var map = textureSampleLevel(world,linear_sampler,uv,0.);
-        let seam = min(uv.x,1.-uv.x)*f32(textureDimensions(world).x);
+        let footprint = vec2f(min(width.x,abs(360.-width.x)),width.y)*7.5;
+        let world_lod = clamp(log2(max(1.,max(footprint.x,footprint.y))),0.,f32(textureNumLevels(world)-1u));
+        var map = textureSampleLevel(world,linear_sampler,uv,world_lod);
+        let seam = min(uv.x,1.-uv.x)*f32(textureDimensions(world).x)*exp2(-world_lod);
         if seam<0.5 {
-            let other = textureSampleLevel(world,linear_sampler,vec2f(1.-uv.x,uv.y),0.);
+            let other = textureSampleLevel(world,linear_sampler,vec2f(1.-uv.x,uv.y),world_lod);
             map = mix(other,map,0.5+seam);
         }
         let local = (deg-vec2f(-158.,22.))/vec2f(6.,-5.);
@@ -313,6 +233,15 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             map = vec4f(mix(map.rgb,vec3f(0.037,0.049,0.021),blue),map.a);
         }
         var albedo = map.rgb*1.55;
+        let edge = min(ortho_uv,1.-ortho_uv);
+        let feather = smoothstep(.0,.085,min(edge.x,edge.y));
+        let hd = f.mesh_eye.w==0. && textureDimensions(ortho).x>1u && feather>0. && map.a>0.;
+        var slope = vec2f(0.);
+        if hd {
+            let sample = textureSampleGrad(ortho,oblique,ortho_uv,du,dv);
+            albedo = albedo*(1.-feather*sample.a)+feather*.25*sample.rgb;
+            slope = textureSampleGrad(aspect,oblique,ortho_uv,du,dv).rg*2.-1.;
+        }
         var surface = n;
         var ao = 1.;
         var shade = 1.;
@@ -323,11 +252,16 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             let pos = ray*dist;
             let p = f.offset.xyz+pos;
             let distance = length(p);
+            shade = visibility(pos,surface);
+            if hd {
+                let east = normalize(vec3f(-n.y,n.x,0.));
+                let measured = east*slope.x+cross(n,east)*slope.y+n*sqrt(max(.001,1.-dot(slope,slope)));
+                surface = normalize(mix(surface,measured,feather*smoothstep(2400.,4200.,distance)));
+            }
             if distance<3500. {
                 let stone = select((terrain.a-0.04)/0.42,-1.,terrain.a>=0.5);
                 ao = select(0.9,terrain.a*2.-1.,terrain.a>=0.5);
                 let lava = basalt(p,dist,h,surface,stone);
-                shade = visibility(pos,surface);
                 if dist<25. {
                     ao *= mix(contact_ao(pixel.xy,pos,surface),1.,smoothstep(12.,25.,dist));
                 }
@@ -338,27 +272,38 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             }
         }
         let light = max(0.,dot(surface,sun))*shade*smoothstep(0.,0.012,day);
-        let land = albedo*ambient*ao*(1.+0.42*(1.-smoothstep(0.08,0.35,day))) + (2.35*albedo+specular)*solar*light*sqrt(ao);
+        let land = albedo*ambient*ao*(1.+0.42*(1.-smoothstep(0.08,0.35,day))) + ((2.35+.18*smoothstep(3500.,18000.,dist))*albedo+specular)*solar*light*sqrt(ao);
         source = land;
         if map.a<1. {
             source = mix(water(n,ray,dist,day,ambient,solar,shelf),land,map.a);
         }
-        if f.up_grid.w>0. {
-            let dist = abs(fract(deg+0.5)-0.5)/width;
-            let lines = (1.-smoothstep(vec2f(0.2),vec2f(1.1),dist))*(1.-smoothstep(vec2f(0.05),vec2f(0.3),width));
-            source += vec3f(0.12,0.3,0.34)*max(lines.x,lines.y)*sqrt(max(0.,day));
+        source += grid(deg,width,day);
+    }
+    var cloud = reconstruct(pixel.xy,z,dz);
+    // When one pixel spans many cloud thicknesses, resolve the filtered
+    // column at full resolution. Preserve the same body-fixed weather and
+    // premultiplied distance convention as the volumetric pass.
+    if f.g_c.w>=.5 && f.weather.x>0. && f.weather.w!=3. && b>0. {
+        let radius = f.sun.w*.001;
+        let mid = CLOUD_MID/radius;
+        let shell = d+a*mid*(2.+mid);
+        if shell>0. {
+            let range = (b-sqrt(shell))/a;
+            let footprint = range*radius*f.offset.w/800.;
+            if footprint>3. {
+                let pos = weather_pos(f.offset.xyz+ray*(range*f.sun.w));
+                let field = cover(pos,footprint);
+                let opacity = .94*smoothstep(.43,.89,field);
+                let light = .19+.34*smoothstep(.48,.97,field);
+                let distance = (range-cloud_origin(ray,a,b))*radius;
+                let column = vec4f(.35,light,1.,distance)*opacity;
+                cloud = mix(cloud,column,smoothstep(3.,11.,footprint));
+            }
+        } else {
+            cloud = vec4f(0.);
         }
     }
-    let uv = pixel.xy/vec2f(1600.,1000.);
-    let delta = vec2f(1.3/1600.,1.3/1000.);
-    let cloud = 0.25*(textureSampleLevel(clouds,linear_sampler,uv+delta,0.)
-        +textureSampleLevel(clouds,linear_sampler,uv-delta,0.)
-        +textureSampleLevel(clouds,linear_sampler,uv+vec2f(delta.x,-delta.y),0.)
-        +textureSampleLevel(clouds,linear_sampler,uv+vec2f(-delta.x,delta.y),0.));
-    let radiance = air(ray,qr,a,b,t,source,cloud)*f.weather.y;
-    // Static sub-code-value dither, attenuated towards black. No history
-    // buffer to drag the limb or clouds behind rapid camera turns.
-    let dither = fract(52.982*fract(dot(pixel.xy,vec2f(0.06711,0.005837))))-0.5;
-    let mapped = 1.-exp(-radiance);
-    return vec4f(mapped+dither*sqrt(mapped)*0.007,1.);
+    if f.weather.w==1. || f.weather.w==2. {return vec4f(0.,0.,0.,cloud.z);}
+    let radiance = air(ray,qr,a,b,t,hit || ground,source,cloud)*f.weather.y;
+    return expose(radiance,pixel);
 }

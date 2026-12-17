@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-NAME = "Apsinaut-M0.6-arm64"
+NAME = "Apsinaut-M1.3-arm64"
 
 
 def run(*args):
@@ -51,10 +51,18 @@ def assemble(folder):
         path.parent.mkdir(parents=True)
     shutil.copy2(ROOT/"target/release/apsinaut", binary)
     shutil.copyfile(ROOT/"assets/detail.tiles", detail)
+    aps4 = json.loads((ROOT/"assets/aps4.json").read_text())
+    for name, info in aps4["outputs"].items():
+        target = detail.with_name(name)
+        shutil.copyfile(ROOT/"assets"/name,target)
+        if sha(target) != info["sha256"]:
+            raise ValueError(name)
+    imagery = detail.with_name("hawaii.aps")
+    shutil.copyfile(ROOT/"assets/hawaii.aps", imagery)
     run("lipo", "-verify_arch", "arm64", binary)
     info = dict(CFBundleIdentifier="app.apsinaut.viewer", CFBundleName="Apsinaut",
                 CFBundlePackageType="APPL", CFBundleExecutable="apsinaut",
-                CFBundleVersion="6", CFBundleShortVersionString="0.6.0",
+                CFBundleVersion="13", CFBundleShortVersionString="1.3.0",
                 NSHighResolutionCapable=True)
     (contents/"Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -64,7 +72,7 @@ def assemble(folder):
     notices(folder)
     manifests = folder/"manifests"
     manifests.mkdir()
-    for name in ["manifest", "tiles", "materials", "weather"]:
+    for name in ["manifest", "tiles", "aps4", "materials", "weather", "cumulus", "region"]:
         path = ROOT / "assets" / (name+".json")
         for asset, digest in json.loads(path.read_text())["outputs"].items():
             if asset == "terrain.bin":  # retired M0.2 mesh
@@ -77,12 +85,17 @@ def assemble(folder):
     tiles = json.loads((manifests/"tiles.json").read_text())
     if sha(detail) != tiles["outputs"]["detail.tiles"]["sha256"]:
         raise ValueError("detail.tiles")
+    region = json.loads((manifests/"region.json").read_text())
+    if sha(imagery) != region["outputs"]["hawaii.aps"]:
+        raise ValueError("hawaii.aps")
     (folder/"DATA.txt").write_text("\n".join([
-        "Apsinaut M0.6 · WGS84",
+        "Apsinaut M1.3 · WGS84",
         "NASA Earth Observatory Blue Marble Next Generation, July 2004",
         "NOAA NCEI ETOPO 2022, NOAA NGS GEOID12B, NGA EGM2008",
         "USGS 3DEP HI_Volcano_2019_D19, Copernicus GLO-30",
-        tiles["attribution"], tiles["coordinates"],
+        tiles["attribution"], tiles["coordinates"], aps4["processing"],
+        region["attribution"], region["license"], region["source"],
+        "Cropped, tone adjusted, masked by confidence and filtered into a mip chain.",
         "See manifests/ for sources, processing and SHA-256. terrain.bin is retired.",
         "Fixed procedural clouds (PCG64 seed 5102019), rock scatter and material detail.\n"
     ]))

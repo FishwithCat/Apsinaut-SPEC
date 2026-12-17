@@ -1,4 +1,4 @@
-use crate::{flight::*, geo::*, render::*, surface::Surface};
+use crate::{flight::*, planet::BodyDefinition, render::*, surface::Surface};
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -56,11 +56,15 @@ fn memory() -> (u64, u64, i32) {
     (info[8], info[9], pressure)
 }
 
-pub fn run(name: &str, detail: Option<&std::path::Path>) -> std::io::Result<()> {
+pub fn run(
+    body: BodyDefinition,
+    name: &str,
+    detail: Option<&std::path::Path>,
+) -> std::io::Result<()> {
     let start = Instant::now();
     let empty = name == "empty";
     let rounds = if name == "soak" { 8 } else { 1 };
-    let mut app = simulation(WGS84, None, detail);
+    let mut app = simulation(body, None, detail);
     let initial = app.world().resource::<Flight>().pose;
     let renderer = pollster::block_on(Renderer::new(None, true));
     let mode = Mode {
@@ -68,12 +72,7 @@ pub fn run(name: &str, detail: Option<&std::path::Path>) -> std::io::Result<()> 
         ..Default::default()
     };
     for i in 0..120 {
-        renderer.draw(
-            WGS84,
-            initial,
-            mode,
-            app.world().non_send_resource::<Surface>(),
-        );
+        renderer.draw(initial, mode, app.world().non_send_resource::<Surface>());
         renderer.finish_ms();
         if i == 0 {
             println!(
@@ -112,15 +111,10 @@ pub fn run(name: &str, detail: Option<&std::path::Path>) -> std::io::Result<()> 
         let pose = app.world().resource::<Flight>().pose;
         let terrain = app.world().non_send_resource::<Surface>();
         assert!(pose.site.h - terrain.ground >= 1.7 - 1e-6);
-        renderer.draw(
-            WGS84,
-            pose,
-            mode,
-            app.world().non_send_resource::<Surface>(),
-        );
+        renderer.draw(pose, mode, app.world().non_send_resource::<Surface>());
         let cpu = begin.elapsed().as_secs_f64() * 1000.;
         let gpu = renderer.finish_ms();
-        write_sample(&mut recording, t, pose)?;
+        write_sample(&mut recording, t, pose, body)?;
         let frame = begin.elapsed().as_secs_f64() * 1000.;
         rows.push(Sample {
             t,
@@ -147,7 +141,10 @@ pub fn run(name: &str, detail: Option<&std::path::Path>) -> std::io::Result<()> 
         }
         if t >= END * (lap + 1) as f64 {
             let cycle = &rows[start_index..];
-            let offset = pose.site.ecef(WGS84).distance(initial.site.ecef(WGS84));
+            let offset = pose
+                .site
+                .ecef(body.shape)
+                .distance(initial.site.ecef(body.shape));
             println!(
                 "{name} {:.4}s, {} frames, max h {:.3} m, closure {:.6} m",
                 clock.elapsed().as_secs_f64(),

@@ -1,17 +1,10 @@
-//! Nested cube sampled in the direction of the WGS84 geodetic normal.
+//! Nested cube sampled in the direction of the geodetic normal.
 use crate::geo::*;
 use bevy_math::DVec3;
-use std::{
-    collections::HashMap,
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    path::Path,
-};
-
+use std::io;
 pub const N: usize = 32;
 pub const SIDE: usize = N + 1;
 pub const POINTS: usize = SIDE * SIDE;
-const BASE: &[u8] = include_bytes!("../assets/base.tiles");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct Key {
@@ -97,8 +90,8 @@ impl Key {
     }
 }
 
-pub fn position(up: DVec3, height: f64) -> DVec3 {
-    let axes = DVec3::new(WGS84.a, WGS84.a, WGS84.b);
+pub fn position(shape: Ellipsoid, up: DVec3, height: f64) -> DVec3 {
+    let axes = DVec3::new(shape.a, shape.a, shape.b);
     let normal = up.normalize();
     axes * axes * normal / (axes * normal).length() + height * normal
 }
@@ -131,6 +124,7 @@ pub fn indices(mask: usize) -> Vec<u32> {
     indices
 }
 
+#[derive(Clone)]
 pub struct Tile {
     pub rocks: Vec<crate::rocks::Rock>,
     pub points: Box<[DVec3]>,
@@ -138,17 +132,7 @@ pub struct Tile {
 }
 
 impl Tile {
-    fn decode(key: Key, data: &[u8]) -> io::Result<Self> {
-        let mut raw = [0u8; POINTS * 2];
-        if !data.is_empty() {
-            flate2::read::ZlibDecoder::new(data).read_exact(&mut raw)?;
-        }
-        let mut points = Vec::with_capacity(POINTS);
-        for (i, bytes) in raw.as_chunks::<2>().0.iter().enumerate() {
-            let q = u16::from_le_bytes(*bytes);
-            let h = f64::from(q.min(60000)) * 0.1 + f64::from(q.saturating_sub(60000));
-            points.push(position(key.direction(i % SIDE, i / SIDE), h));
-        }
+    pub fn build(points: Vec<DVec3>, key: Key, scatter: bool) -> Self {
         let mut visibility = vec![1.; POINTS];
         if key.level >= 14 {
             for i in 0..POINTS {
@@ -170,22 +154,50 @@ impl Tile {
                 visibility[i] = (1. - sum * 0.32).max(0.22) as f32;
             }
         }
-        Ok(Self {
-            rocks: if key.level == 20 {
+        Self {
+            rocks: if scatter {
                 crate::rocks::scatter(&points, key.x, key.y)
             } else {
                 Vec::new()
             },
             points: points.into_boxed_slice(),
             visibility: visibility.into_boxed_slice(),
-        })
+        }
+    }
+
+    // Two-sided Möller–Trumbore. The stitch patterns use both windings.
+    pub fn trace(&self, eye: DVec3, ray: DVec3, indices: &[u32], nearest: &mut f64) {
+        for &[i, j, k] in indices.as_chunks::<3>().0 {
+            let a = self.points[i as usize];
+            let ab = self.points[j as usize] - a;
+            let ac = self.points[k as usize] - a;
+            let p = ray.cross(ac);
+            let det = ab.dot(p);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let delta = eye - a;
+            let u = delta.dot(p) / det;
+            if !(-1e-9..=1. + 1e-9).contains(&u) {
+                continue;
+            }
+            let q = delta.cross(ab);
+            let v = ray.dot(q) / det;
+            if v < -1e-9 || u + v > 1. + 1e-9 {
+                continue;
+            }
+            let t = ac.dot(q) / det;
+            if t > 0. && t < *nearest {
+                *nearest = t;
+            }
+        }
     }
 
     // Intersect the local vertical with the exact triangles sent to Metal.
     // Work in metres relative to the query, including ellipsoid curvature.
-    pub fn ground(&self, site: Site, indices: &[u32]) -> Option<f64> {
+    pub fn ground(&self, shape: Ellipsoid, site: Site, indices: &[u32]) -> Option<(f64, DVec3)> {
         let [east, north, up] = site.enu();
-        let origin = Site { h: 0., ..site }.ecef(WGS84);
+        let origin = Site { h: 0., ..site }.ecef(shape);
         for &[i, j, k] in indices.as_chunks::<3>().0 {
             let a = self.points[i as usize] - origin;
             let b = self.points[j as usize] - origin;
@@ -199,7 +211,11 @@ impl Tile {
             let (u, v, w) = (cross(1, 2), cross(2, 0), cross(0, 1));
             let area = u + v + w;
             if [u, v, w].iter().all(|q| q / area >= -1e-8) {
-                return Some(((a * u + b * v + c * w).dot(up) / area).max(0.));
+                let normal = (b - a).cross(c - a).normalize();
+                return Some((
+                    (a * u + b * v + c * w).dot(up) / area,
+                    normal * normal.dot(up).signum(),
+                ));
             }
         }
         None
@@ -207,108 +223,39 @@ impl Tile {
 }
 
 #[derive(Clone, Copy)]
-pub struct Entry {
+pub struct Summary {
     pub error: f64,
     pub low: f64,
     pub high: f64,
-    offset: u64,
-    size: usize,
-    crc: u32,
+    pub branch: bool,
 }
 
-pub type Index = HashMap<Key, Entry>;
+pub trait TileSource: Send + Sync + 'static {
+    // None means no coverage. A covered zero-height tile is still readable.
+    fn summary(&self, key: Key) -> Option<Summary>;
+    fn read(&self, key: Key) -> io::Result<Tile>;
 
-fn index(mut reader: impl Read) -> io::Result<Index> {
-    let invalid = || io::Error::other("invalid APS3 index");
-    let mut header = [0; 12];
-    reader.read_exact(&mut header)?;
-    let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
-    let len = word(&header[4..8]) as usize;
-    if &header[..4] != b"APS3" || len > 16 * 1024 * 1024 || !len.is_multiple_of(28) {
-        return Err(invalid());
-    }
-    let mut data = vec![0; len];
-    reader.read_exact(&mut data)?;
-    if crc32fast::hash(&data) != word(&header[8..]) {
-        return Err(invalid());
-    }
-    let mut map = HashMap::with_capacity(len / 28);
-    let mut offset = 12 + len as u64;
-    for row in data.as_chunks::<28>().0 {
-        let key = Key {
-            face: row[0],
-            level: row[1],
-            x: word(&row[2..6]),
-            y: word(&row[6..10]),
-        };
-        let real = |i| f32::from_bits(word(&row[i..i + 4])) as f64;
-        let size = u16::from_le_bytes(row[22..24].try_into().unwrap()) as usize;
-        if key.face >= 6 || key.level > 20 || key.x.max(key.y) >= 1 << key.level || size > 4096 {
-            return Err(invalid());
-        }
-        map.insert(
-            key,
-            Entry {
-                error: real(10),
-                low: real(14),
-                high: real(18),
-                offset,
-                size,
-                crc: word(&row[24..]),
-            },
-        );
-        offset += size as u64;
-    }
-    Ok(map)
-}
-
-pub struct Source {
-    pub entries: Index,
-    detail: Option<File>,
-}
-
-impl Source {
-    pub fn open(path: Option<&Path>) -> Self {
-        let mut entries = index(BASE).expect("embedded base");
-        let detail = path.and_then(|path| {
-            match File::open(path).and_then(|mut f| index(&mut f).map(|idx| (f, idx))) {
-                Ok((file, idx)) if idx.keys().all(|k| k.level > 9) => {
-                    entries.extend(idx);
-                    Some(file)
-                }
-                _ => {
-                    eprintln!(
-                        "{} unavailable or invalid, using base terrain",
-                        path.display()
-                    );
-                    None
-                }
-            }
-        });
-        Self { entries, detail }
-    }
-
-    pub fn read(&mut self, key: Key) -> io::Result<Tile> {
-        let e = self.entries.get(&key).ok_or(io::ErrorKind::NotFound)?;
-        let mut block = [0; 4096];
-        let data = if key.level > 9 {
-            let file = self.detail.as_mut().ok_or(io::ErrorKind::NotFound)?;
-            file.seek(SeekFrom::Start(e.offset))?;
-            file.read_exact(&mut block[..e.size])?;
-            &block[..e.size]
-        } else {
-            &BASE[e.offset as usize..][..e.size]
-        };
-        if crc32fast::hash(data) != e.crc {
-            return Err(io::Error::other("terrain CRC mismatch"));
-        }
-        Tile::decode(key, data)
+    fn fetch(
+        self: std::sync::Arc<Self>,
+        key: Key,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> io::Result<crate::stream::Work> {
+        Ok(crate::stream::Work::Local(Box::new(move || {
+            let [a, b, c, d] = key.children();
+            let summary = |k| self.summary(k).ok_or(io::ErrorKind::NotFound);
+            Ok(crate::stream::Group {
+                tiles: [self.read(a)?, self.read(b)?, self.read(c)?, self.read(d)?],
+                summaries: [summary(a)?, summary(b)?, summary(c)?, summary(d)?],
+                _pin: None,
+            })
+        })))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn all_stitch_patterns_cover_the_square_once() {
@@ -333,26 +280,6 @@ mod tests {
                 4 * N - mask.count_ones() as usize * N / 2
             );
             assert!(counts.values().all(|&v| v <= 2));
-        }
-    }
-
-    #[test]
-    fn pack_crc_and_complete_siblings() {
-        let detail = std::fs::read(crate::surface::detail_path()).unwrap();
-        for bytes in [BASE, &detail] {
-            let entries = index(bytes).unwrap();
-            for (&key, e) in &entries {
-                let block = &bytes[e.offset as usize..][..e.size];
-                assert_eq!(crc32fast::hash(block), e.crc);
-                if key.level > 0 {
-                    assert!(
-                        key.parent()
-                            .children()
-                            .iter()
-                            .all(|k| entries.contains_key(k))
-                    );
-                }
-            }
         }
     }
 }

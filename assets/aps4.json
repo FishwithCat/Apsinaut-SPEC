@@ -1,0 +1,136 @@
+{
+  "config": {
+    "version": 20261218,
+    "regions": [
+      {
+        "bounds": [
+          -180,
+          -90,
+          180,
+          90
+        ],
+        "source_m": 1850,
+        "max_error_m": 1200
+      },
+      {
+        "bounds": [
+          -156.25,
+          18.73,
+          -154.65,
+          20.37
+        ],
+        "source_m": 30,
+        "max_error_m": 35
+      },
+      {
+        "bounds": [
+          -155.317438,
+          19.378316,
+          -155.267438,
+          19.428316
+        ],
+        "source_m": 0.25,
+        "max_error_m": 2.25
+      },
+      {
+        "bounds": [
+          -155.297438,
+          19.398316,
+          -155.287438,
+          19.408316
+        ],
+        "source_m": 0.25,
+        "max_error_m": 1.1
+      },
+      {
+        "bounds": [
+          -155.294938,
+          19.400816,
+          -155.289938,
+          19.405816
+        ],
+        "source_m": 0.25,
+        "max_error_m": 0.55
+      },
+      {
+        "bounds": [
+          -155.293638,
+          19.402116,
+          -155.291238,
+          19.404516
+        ],
+        "source_m": 0.25,
+        "max_error_m": 0.275
+      }
+    ]
+  },
+  "date": "2026-12-18",
+  "sources": "tiles.json",
+  "world": "manifest.json",
+  "coordinates": "WGS84 geodetic normal cube; ellipsoid metres, sea=0; EGM2008 fade 0-120 m, GEOID12B summit blend 250 m",
+  "attribution": "produced using Copernicus WorldDEM-30 \u00a9 DLR e.V. 2010-2014 and \u00a9 Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "processing": "Dyadic normal cube, bilinear heights, signed decimetres, byte planes + zlib. Blue Marble RGBA 2700x1350, 11 area-average levels.",
+  "cells": 32,
+  "levels": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384,
+    "4": 1536,
+    "5": 6144,
+    "6": 24576,
+    "7": 98304,
+    "8": 393216,
+    "9": 212,
+    "10": 572,
+    "11": 1668,
+    "12": 5736,
+    "13": 21112,
+    "14": 200,
+    "15": 500,
+    "16": 1532,
+    "17": 5348,
+    "18": 1016,
+    "19": 952,
+    "20": 920
+  },
+  "outputs": {
+    "detail.aps4": {
+      "bytes": 19712311,
+      "sha256": "06282024322a52cc64aa31b841fc5878b8271c33c51828cf2de5b77729a18f80"
+    },
+    "earth.aps4": {
+      "bytes": 39850262,
+      "sha256": "7ee59b27634a47b34ebb63d739b25508519cf323a938ce60094ec5365f7a8baf"
+    },
+    "face0.aps4": {
+      "bytes": 46491466,
+      "sha256": "df0bbc7049a40ae834168ae3709a9399de0ac995e724317291375120c4288d1b"
+    },
+    "face1.aps4": {
+      "bytes": 10364399,
+      "sha256": "d372ba0365fea3af7b67e62a457c1cb1344e6abb2535bed2688cb12d6aa3902a"
+    },
+    "face2.aps4": {
+      "bytes": 46365917,
+      "sha256": "8134576e5e992fd99dad0893c0e6110d9c25d9e3e0f4cdcec2dafe04c2a0913e"
+    },
+    "face3.aps4": {
+      "bytes": 35983694,
+      "sha256": "dac9af268e4b9d0146c0e101dc06bbc3cb5e4e694a05cca025d595ec30b7a67a"
+    },
+    "face4.aps4": {
+      "bytes": 68087616,
+      "sha256": "70f55fb787017486594505e0eb3dc237fb227010aebc2adc7ca04702228d6e21"
+    },
+    "face5.aps4": {
+      "bytes": 13248151,
+      "sha256": "463a257f455d31aeb2ca0dcbdbc3ddd6f6821796ba1389dee329199a3a0198e9"
+    },
+    "world.aps4": {
+      "bytes": 4514181,
+      "sha256": "f0f1160921caf0c0da874e5dfd4c3f383f11d85e1119014aa976336f830f09cc"
+    }
+  },
+  "temporary_bytes": 284617997
+}

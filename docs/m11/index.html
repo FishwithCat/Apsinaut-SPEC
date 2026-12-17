@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apsinaut · 夏威夷画面对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d131c;color:#eef5ff;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1664px;margin:auto;padding:24px 32px 36px}
+header,nav,.legend{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{margin:0;font-size:clamp(21px,3vw,31px);font-weight:600;letter-spacing:.015em}
+a{color:#9fd3ff;text-underline-offset:4px}
+header a{margin-left:14px}
+small,p{color:#afc1d5}
+nav{margin:18px 0 14px}
+#views{display:flex;gap:5px;flex-wrap:wrap}
+button,select{color:inherit;background:#182333;border:1px solid #324054;border-radius:7px;padding:9px 13px;font:inherit}
+button,select,input{cursor:pointer}
+button[aria-pressed=true]{background:#bddffc;color:#0b1624;border-color:#bddffc}
+button:hover,select:hover{border-color:#99bedf}
+:focus-visible{outline:3px solid #fdd582;outline-offset:2px}
+.stage{margin:auto;position:relative;aspect-ratio:8/5;background:#06090e;width:100%;max-width:min(1600px,calc(160vh - 432px));min-width:min(640px,100%);--pos:50%;isolation:isolate}
+.stage img,.stage input{position:absolute;inset:0;width:100%;height:100%;margin:0}
+#left{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.stage input{appearance:none;opacity:0;cursor:ew-resize}
+.stage input::-webkit-slider-thumb{appearance:none;width:1px;height:100%}
+.stage input::-moz-range-thumb{width:1px;height:100%}
+.stage:focus-within{outline:2px solid #fdd582}
+.bar{position:absolute;left:var(--pos);width:2px;background:#fff;top:0;bottom:0;box-shadow:0 0 5px #0007;pointer-events:none;transform:translateX(-50%)}
+.bar b{white-space:nowrap;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px;letter-spacing:.1em;background:#121d2cbf;padding:4px 10px 6px;border-radius:20px;border:1px solid #fff}
+.legend{padding:11px 0}
+.legend a{font-weight:550}
+p{margin:4px 0}
+#note{color:#dae4f1}
+@media(max-width:740px){main{padding:14px}header a{margin:0 14px 0 0}button,select{font-size:14px;padding:7px 9px}.legend small{display:none}}
+</style>
+<main>
+<header>
+<div><small>APSINAUT　/　M1.1　　1600 × 1000　·　60°　·　0 EV</small>
+<h1>夏威夷画面对照</h1></div>
+<div><a href="../../runs/m11/video/comparison.mp4">并排录像 · 54 秒</a><a href="bench.csv">性能数据</a></div>
+</header>
+<nav>
+<div id="views" aria-label="选择机位"></div>
+<select id="compare" aria-label="对照方式"></select>
+</nav>
+<div class="stage">
+<img id="right" alt="">
+<img id="left" alt="">
+<div class="bar" aria-hidden="true"><b>‹ ›</b></div>
+<input id="split" type="range" min="0" max="100" value="50" aria-label="左图显示百分比">
+</div>
+<div class="legend">
+<a id="l" target="_blank"></a>
+<small>拖动分界线或使用方向键 · 点击图名查看原尺寸</small>
+<a id="r" target="_blank"></a>
+</div>
+<p id="note"></p>
+<p>录像左侧为 M1.0，右侧为 M1.1。0 秒和 8 秒开始两段转头，16 秒上行穿云，26 秒下降，31 秒轨道俯视，34 秒开始扫描。</p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const shots = [
+  ['A1','10 km','10km','俯角 4°。观察云底明暗、坡面纹理和希洛湾岸线。'],
+  ['A2','30 km','30km','俯角 6°。比较前景碎云、远处云带和海天交界。'],
+  ['O1','400 km','O1','正下视。对照东侧云带、背风区和西侧海面反光。'],
+  ['downward','30 km 俯视','downward','俯角 65°。在晴空下切换底图，检查耕地和熔岩边界。'],
+  ['ridge','山脊','MaunaKea','5.6 km 斜视。切换晴空和高采样，检查山脊前后遮挡与细云边缘。'],
+  ['G1','火山口','G1','西缘起点。观察远近熔岩、岩壁和接触阴影。'],
+  ['G2','低太阳','G2','太阳高度 9°。检查透光和阴影层次。'],
+  ['O2','日落','O2','观察太阳附近的暖色带和高层蓝色渐变。']
+];
+const choices = [
+  ['版本对照','M1.0','M1.1 实时'],
+  ['天气对照','晴空','有云'],
+  ['影像对照 · 晴空','基础影像','高清影像'],
+  ['采样对照','M1.1 实时','离线高采样']
+];
+let active=0;
+const selector=el('compare');
+function render(){
+  const [id,,file,note]=shots[active];
+  const mode=Number(selector.value);
+  const paths=[[ '../m05/'+file,file ],[id+'-clear',file],[id+'-base',id+'-clear'],[file,id+'-reference']][mode];
+  for(const [i,side] of ['left','right'].entries()){
+    const link=el(side[0]), img=el(side);
+    img.src=link.href=paths[i]+'.png';
+    img.alt=link.textContent=choices[mode][i+1]+' ↗';
+  }
+  el('note').textContent=note;
+}
+function choose(index){
+  active=index;
+  const value=Number(selector.value);
+  const modes=index<3?[0,1,2,3]:index<5?[1,2,3]:[0];
+  selector.replaceChildren(...modes.map(i=>new Option(choices[i][0],i)));
+  selector.value=String(modes.includes(value)?value:modes[0]);
+  [...el('views').children].forEach((button,i)=>button.setAttribute('aria-pressed',i===index));
+  render();
+}
+shots.forEach(([id,label],index)=>{
+  const b=document.createElement('button');
+  b.textContent=(id==='downward'||id==='ridge'?'':id+' ')+label;
+  b.onclick=()=>choose(index);
+  el('views').append(b);
+});
+selector.onchange=render;
+el('split').oninput=e=>e.target.parentElement.style.setProperty('--pos',e.target.value+'%');
+choose(0);
+</script>
+</html>

@@ -3,6 +3,7 @@
 use crate::tiles::{N, SIDE};
 use bevy_math::DVec3;
 
+#[derive(Clone)]
 pub struct Rock {
     pub center: DVec3,
     pub radius: f32,
@@ -83,19 +84,19 @@ pub fn shape() -> (Vec<[f32; 4]>, Vec<u32>) {
     (vertices, indices)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "earth-data"))]
 mod tests {
     use crate::{
+        aps3::Aps3,
+        bodies::{WGS84, detail_path},
         flight::demo,
-        geo::WGS84,
-        surface::detail_path,
-        tiles::{Key, Source, indices},
+        tiles::{Key, TileSource, indices},
     };
 
     #[test]
     fn anchors_survive_reload_and_stitching() {
         let key = Key::at(demo(0.).site.enu()[2], 20);
-        let mut source = Source::open(Some(&detail_path()));
+        let source = Aps3::open(crate::earth::BASE, WGS84, Some(&detail_path()));
         let tile = source.read(key).unwrap();
         let again = source.read(key).unwrap();
         assert!(tile.rocks.len() > 100);
@@ -109,7 +110,7 @@ mod tests {
             let pattern = indices(mask);
             for rock in &tile.rocks {
                 let site = WGS84.site(rock.center);
-                let ground = tile.ground(site, &pattern).unwrap();
+                let ground = tile.ground(WGS84, site, &pattern).unwrap().0;
                 assert!((site.h - ground).abs() < 1e-5);
             }
         }

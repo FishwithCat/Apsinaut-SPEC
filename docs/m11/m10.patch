@@ -1,0 +1,750 @@
+--- a/src/air.wgsl
++++ b/src/air.wgsl
+@@ -49,8 +49,8 @@
+     let cloud_n = normalize(f.g_c.xyz+cloud_t*qr);
+     let day = dot(cloud_n,f.sun.xyz);
+     let sunlit = sun_filter(CLOUD_MID,day);
+-    let ambient = vec3f(0.76,1.01,1.38)*smoothstep(-0.065,0.32,day);
+-    let lit = cloud.x*ambient+cloud.y*sunlit*(2.18+2.1*pow(max(mu,0.),12.));
++    let ambient = vec3f(0.84,1.02,1.26)*smoothstep(-0.065,0.32,day);
++    let lit = cloud.x*ambient+cloud.y*sunlit*(1.92+2.1*pow(max(mu,0.),12.));
+     // Clip the half-resolution integral at full-resolution silhouettes.
+     let amount = smoothstep(-0.16,0.16,(end-cloud_t)*radius)
+         * (1.-0.85*smoothstep(80.,350.,cloud_t*radius)*smoothstep(0.045,0.13,0.13-abs(dot(cloud_n,ray))));
+@@ -80,14 +80,9 @@
+         let scattering = rayleigh*phase_r+mie*(0.9*phase_m);
+         let diffuse = vec3f(0.035,0.06,0.105)*smoothstep(-0.08,0.32,cosine)*exp(-h/16.);
+         light += trans*(1.-opacity*(1.-before))*(solar+diffuse)*scattering*((1.-attenuation)/extinction);
+-        front *= exp(-extinction*(ds*before));
++        front *= mix(vec3f(1.),attenuation,before);
+         trans *= attenuation;
+     }
+-    // Retain the blue limb, reduce veiling radiance on nearby terrain.
+-    let sky_weight = 1.-smoothstep(.035,.79,b);
+-    let haze = mix(.66,1.,smoothstep(12.,140.,span*radius));
+-    let slant = smoothstep(30.,230.,cloud_t*radius)*(1.-smoothstep(.2,.65,b));
+-    let cloud_light = lit*amount*front*mix(vec3f(1.),vec3f(.68,.83,1.),slant);
+-    let inscatter = mix(vec3f(2.55,3.65,5.4),vec3f(6.3,8.5,11.4),sky_weight)*light*haze;
+-    return source*trans*(1.-opacity) + cloud_light + inscatter;
++    let sky_weight = 1.-smoothstep(0.,0.86,b);
++    return source*trans*(1.-opacity) + lit*amount*front + mix(vec3f(3.5,4.,5.),vec3f(7.,8.4,10.2),sky_weight)*light;
+ }
+--- a/src/clouds.wgsl
++++ b/src/clouds.wgsl
+@@ -1,35 +1,19 @@
+ @group(0) @binding(1) var weather: texture_2d<f32>;
+ @group(0) @binding(2) var wrap: sampler;
+ @group(0) @binding(3) var depth: texture_depth_2d;
+-@group(0) @binding(4) var coverage_map: texture_2d<f32>;
+-@group(0) @binding(5) var billows: texture_3d<f32>;
+ 
+ @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+     return vec4f(vec2f(f32(i & 1u), f32(i >> 1u))*4.-1.,0.,1.);
+ }
+ 
+-fn shape(p: vec3f, footprint: f32) -> f32 {
+-    if footprint>=.65 {return 0.;}
+-    // Fade unresolved octaves to their mean before they can alias.
+-    let coarse = textureSampleLevel(billows,wrap,p/8.,0.).r-.5;
+-    var fine = 0.;
+-    if footprint<.19 {fine = textureSampleLevel(billows,wrap,p.yzx/2.3,0.).r-.5;}
+-    return .38*coarse*(1.-smoothstep(.08,.65,footprint))
+-        + .17*fine*(1.-smoothstep(.02,.19,footprint));
+-}
+-
+-fn profile(y: f32) -> f32 {
+-    return smoothstep(0.,.13,y)*(1.-smoothstep(.23,1.,y));
+-}
+-
+-// Diffuse, direct, opacity and first moment of distance. Integrate in km.
+-// Fixed midpoints remove any dependence of the sample phase on screen XY.
++// Weighted diffuse, direct, opacity and first moment of distance. Integrate
++// in kilometres, splitting at the tangent even when both limbs are visible.
+ @fragment fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+-    let reference = f.weather.w==2. || f.weather.w==8.;
+-    let coord = pixel.xy*select(2.,1.,reference);
+-    let xy = (coord-vec2f(800.,500.))/vec2f(800.,-800.);
++    let reference = f.weather.w==2.;
++    let coord = pixel.xy*select(1.,0.5,reference);
++    let xy = (coord-vec2f(400.,250.))/vec2f(400.,-400.);
+     let ray = normalize(f.forward_mask.xyz+xy.x*f.right_qz.xyz+xy.y*f.up_grid.xyz);
+-    let r = f.sun.w*.001;
++    let r = f.sun.w*0.001;
+     let a = dot(ray,ray*vec3f(1.,1.,f.right_qz.w));
+     let b = -dot(f.g_c.xyz,ray)*r;
+     let c = f.g_c.w*r*r;
+@@ -37,24 +21,19 @@
+     let outer = d+a*CLOUD_HIGH*(2.*r+CLOUD_HIGH);
+     if outer<=0. || f.weather.x==0. {return vec4f(0.);}
+     let inner = sqrt(max(0.,d+a*CLOUD_LOW*(2.*r+CLOUD_LOW)));
+-    let z = textureLoad(depth,vec2i(coord),0);
+-    let limit = NEAR*.001/(max(z,1e-12)*dot(ray,f.forward_mask.xyz));
++    let z = textureLoad(depth,vec2i(coord*2.),0);
++    let limit = NEAR*0.001/(max(z,1e-12)*dot(ray,f.forward_mask.xyz));
+     let eye = weather_pos(f.offset.xyz);
+     let dir = weather_pos(ray*1000.);
+     let sun = weather_pos(f.sun.xyz*1000.);
+-    let thickness = CLOUD_HIGH-CLOUD_LOW;
+-    let pixel_angle = f.offset.w/400.;
+-    let count = select(2,4,reference);
+-    // Optional controls for comparing the original correlated offset and
+-    // a low-correlation alternative. Both are off in the viewer.
+-    var jitter = 0.;
+-    if f.weather.w==4. {
+-        jitter = fract(52.982*fract(dot(pixel.xy,vec2f(.06711,.005837))))-.5;
+-    } else if f.weather.w==7. {
+-        var k = u32(pixel.x)+800u*u32(pixel.y);
+-        k = (k^(k>>16u))*0x7feb352du;
+-        k = (k^(k>>15u))*0x846ca68bu;
+-        jitter = f32(k)/4294967296.-.5;
++    // Stable screen-space stratification for undersampled grazing views.
++    var jitter = fract(52.982*fract(dot(pixel.xy,vec2f(0.06711,0.005837))))-0.5;
++    if f.weather.w==4. || reference { jitter=0.; }
++    if f.weather.w==7. {
++        var u = u32(pixel.x)+1600u*u32(pixel.y);
++        u = (u^(u>>16u))*0x7feb352du;
++        u = (u^(u>>15u))*0x846ca68bu;
++        jitter = f32(u)/4294967296.-0.5;
+     }
+     var acc = vec4f(0.);
+     for(var side=0;side<2;side++) {
+@@ -62,74 +41,40 @@
+         let start = max(0.,(b+select(-sqrt(outer),inner,side==1))/a);
+         let end = min(limit,(b+select(-inner,sqrt(outer),side==1))/a);
+         if end<=start {continue;}
+-        // Anchor intervals to the eye, independent of neighbouring rays'
+-        // shell entry points. Only the first and last cells are clipped.
+-        let altitude = .5*f.g_c.w*r;
+-        let gap = max(0.,abs(altitude-CLOUD_MID)-.5*thickness);
+-        let growth = .072/(1.+1.55*gap)+.00024
+-            + .0011*smoothstep(10.,26.,gap)*(1.-smoothstep(40.,130.,gap));
+-        let base_step = .035+.073*smoothstep(3.,70.,gap);
+-        let origin = base_step/growth;
+-        let ratio = log2(1.+growth);
+-        let index = floor(log2(1.+start/origin)/ratio);
+-        var edge = origin*(exp2((index+1.)*ratio)-1.);
+-        // Reserve enough cells for the far limb, but never spread that
+-        // distance uniformly over nearby fog. In the shell the first few
+-        // metres must still be integrated even on a 200 km tangent.
+-        let first = max(base_step+growth*start,
+-            (end-start)*growth/(exp2(74.*ratio)-1.));
++        let span = end-start;
++        // Short fixed intervals around an observer inside the cloud. The
++        // clipped final interval shrinks continuously at the shell boundary.
++        let near = 1.-smoothstep(0.,3.,start);
++        let step = mix(max(span/28.,0.16),0.038,near);
++        let growth = near*0.17;
+         var left = start;
+-        for(var i=0;i<76;i++) {
+-            let right = min(end,edge);
+-            let width = right-left;
+-            if width<=0. {edge=left+first; continue;}
+-            // Hold the filter footprint fixed when subdividing for the
+-            // offline reference. Only quadrature and resolution change.
+-            let stride = max(width,base_step+growth*left);
+-            let footprint = max(pixel_angle*left,min(.88*stride,.16+.012*left));
+-            let ds = width/f32(count);
+-            // Two extinction samples share a single sun probe at the
+-            // opacity centroid. Skip the sun path for empty intervals.
+-            var mass = 0.;
+-            var depth_sum = 0.;
+-            var blocking = 0.;
+-            var scattering = 0.;
++        for(var i=0;i<48;i++) {
++            let right = min(end,left+step+growth*(left-start));
++            let interval=right-left;
++            if interval<=0. {break;}
++            let count=select(1,4,reference);
++            let ds=interval/f32(count);
+             for(var sub=0;sub<count;sub++) {
+-                let t = left+ds*(f32(sub)+.5+jitter*.64*smoothstep(.23,.75,ds));
+-                let h = (c+t*(a*t-2.*b))/(2.*r+CLOUD_MID);
+-                let y = (h-CLOUD_LOW)/thickness;
+-                let p = eye+t*dir;
+-                let base = cover(p,footprint);
+-                let column = profile(y);
+-                let bulk = base+.235*column;
+-                if bulk<.55 {continue;}
+-                let detail = shape(p,footprint);
+-                let density = smoothstep(.757,.947,bulk+detail)*column;
+-                if density<=0. {continue;}
+-                let weight = (1.-mass)*(1.-exp(-density*ds*6.2));
+-                mass += weight;
+-                depth_sum += weight*t;
+-                blocking += weight*density;
+-                scattering += weight*(.16+.33*y+.07*column+.17*detail);
++            let t = left+ds*(f32(sub)+0.5+jitter*0.64*smoothstep(0.23,0.75,ds));
++
++            if ds<=0. {break;}
++            let q = c+t*(a*t-2.*b);
++            let h = q/(2.*r+CLOUD_MID);
++            let p = eye+t*dir;
++            let lod = log2(max(0.018,t*0.0056+interval*3.3));
++            let base = cover(p,lod);
++            let profile = smoothstep(CLOUD_LOW,CLOUD_LOW+0.35,h)*(1.-smoothstep(CLOUD_LOW+0.45,CLOUD_HIGH,h));
++            if base+profile*0.17<0.595 {continue;}
++            let detail = textureSampleLevel(weather,wrap,(p.xy+p.z*vec2f(0.37,-0.69))/5.,lod+5.6).g;
++            let density = smoothstep(0.695,0.88,base+profile*0.17+0.20*(detail-0.5))*profile;
++            let weight = (1.-acc.z)*(1.-exp(-density*ds*6.));
++            let above = cover(p+sun*0.48,lod+0.6);
++            let block = smoothstep(0.52,0.78,above)*(1.-smoothstep(CLOUD_LOW+0.3,CLOUD_HIGH,h));
++            let direct = exp(-2.4*block-0.56*density);
++            acc += weight*vec4f(0.20+0.17*(h-CLOUD_LOW)+0.10*(detail-0.5),direct,1.,t);
+             }
+-            if mass>0. {
+-                let distance = depth_sum/mass;
+-                let above = eye+distance*dir+sun*.29;
+-                let h = (c+distance*(a*distance-2.*b))/(2.*r+CLOUD_MID);
+-                let sky = profile((h-CLOUD_LOW+sun.z*.29)/thickness);
+-                var next = cover(above,footprint+.10);
+-                if footprint<.65 {
+-                    let rim = textureSampleLevel(billows,wrap,above/8.,0.).r-.5;
+-                    next += .23*rim*(1.-smoothstep(.38,.65,footprint));
+-                }
+-                let block = smoothstep(.684,.875,next+.235*sky)*sqrt(sky);
+-                let direct = exp(-3.25*block-1.25*blocking/mass);
+-                acc += (1.-acc.z)*vec4f(scattering,direct*mass,mass,depth_sum);
+-            }
+-            if right>=end {break;}
+             left=right;
+-            edge=right+first+growth*(right-start);
+-            if acc.z>.997 {break;}
++            if acc.z>0.996 {break;}
+         }
+     }
+     return acc;
+--- a/src/compose.wgsl
++++ b/src/compose.wgsl
+@@ -47,10 +47,7 @@
+ fn expose(radiance: vec3f, pixel: vec4f) -> vec4f {
+     // Static sub-code-value dither, attenuated towards black. No history
+     // buffer to drag the limb or clouds behind rapid camera turns.
+-    var k = u32(pixel.x)+1600u*u32(pixel.y);
+-    k = (k^(k>>16u))*0x7feb352du;
+-    k = (k^(k>>15u))*0x846ca68bu;
+-    let dither = f32(k)/4294967296.-.5;
++    let dither = fract(52.982*fract(dot(pixel.xy,vec2f(0.06711,0.005837))))-0.5;
+     let mapped = 1.-exp(-radiance);
+-    return vec4f(mapped+select(dither,0.,f.weather.w==6.)*sqrt(mapped)*0.005,1.);
++    return vec4f(mapped+select(dither,0.,f.weather.w==6.)*sqrt(mapped)*0.007,1.);
+ }
+--- a/src/earth.rs
++++ b/src/earth.rs
+@@ -23,9 +23,3 @@
+ pub const SLOPES: &[u8] = asset!("slopes.png");
+ pub const WAVES: &[u8] = asset!("waves.png");
+ pub const WEATHER: &[u8] = asset!("weather.png");
+-pub const COVERAGE: &[u8] = asset!("coverage.png");
+-pub const BILLOWS: &[u8] = asset!("billows.r8");
+-
+-// The optional local enhancement is selected once at launch and only read
+-// when the mapped material is active. Procedural bodies never open this file.
+-pub static REGION: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+--- a/src/earth.wgsl
++++ b/src/earth.wgsl
+@@ -17,33 +17,6 @@
+ 
+ @group(0) @binding(15) var weather: texture_2d<f32>;
+ @group(0) @binding(16) var clouds: texture_2d<f32>;
+-@group(0) @binding(17) var coverage_map: texture_2d<f32>;
+-@group(0) @binding(18) var ortho: texture_2d<f32>;
+-@group(0) @binding(19) var aspect: texture_2d<f32>;
+-@group(0) @binding(20) var oblique: sampler;
+-
+-// Joint bilateral upsampling at ridges. Away from the silhouette a single
+-// bilinear fetch suffices. Depth is reciprocal forward distance in metres.
+-fn reconstruct(pixel: vec2f, z: f32, dz: f32) -> vec4f {
+-    if f.weather.x==0. || f.weather.w==3. {return vec4f(0.);}
+-    let uv = pixel/vec2f(1600.,1000.);
+-    let linear = textureSampleLevel(clouds,linear_sampler,uv,0.);
+-    if f.weather.w==2. || f.weather.w==8. || f.weather.w==5. || dz<max(1e-10,z*.01) {return linear;}
+-    let pos = pixel*.5-.5;
+-    let fxy = fract(pos);
+-    var sum = vec4f(0.);
+-    var total = 0.;
+-    for (var i=0;i<4;i++) {
+-        let offset = vec2i(i&1,i>>1);
+-        let q = clamp(vec2i(floor(pos))+offset,vec2i(0),vec2i(799,499));
+-        let other = textureLoad(depth,2*q+1,0);
+-        let bilinear = 1.-abs(vec2f(offset)-fxy);
+-        let w = bilinear.x*bilinear.y*(1.-smoothstep(.015,.08,abs(other-z)/max(z,1e-10)));
+-        sum += textureLoad(clouds,q,0)*w;
+-        total += w;
+-    }
+-    return select(linear,sum/max(total,1e-6),total>.01);
+-}
+ 
+ // Short horizon samples for diffuse occlusion at the foot of stones.
+ // Reconstruct neighbours in metres, ignoring the sky and distant edges.
+@@ -138,16 +111,13 @@
+     }
+     let half_vec = normalize(f.sun.xyz-ray);
+     let nh = clamp(dot(half_vec,wave),0.,1.);
+-    let east = normalize(vec3f(-n.y,n.x,0.)+vec3f(1e-6,0.,0.));
+-    let wind = normalize(east+.38*cross(n,east));
+-    let across = dot(half_vec,cross(wave,wind));
+-    let sigma = .006+slick*.021;
+-    let reflection = exp((nh*nh-1.-.56*across*across)/sigma)/sigma;
+-    let glint = reflection*.25+.85*pow(nh,29.);
++    let sigma = 0.004 + slick*0.016;
++    let reflection = exp((nh*nh-1.)/sigma)/sigma;
++    let glint = reflection*0.32 + 1.2*pow(nh,32.);
+     let sky = mix(vec3f(0.52,0.93,1.45),vec3f(1.4,1.65,1.85),pow(1.-facing,3.));
+-    let body = mix(vec3f(.001,.014,.042)*(.32+1.15*slick),vec3f(0.006,0.12,0.135),shelf);
++    let body = mix(vec3f(0.0012,0.014,0.039)*(0.59+0.8*slick),vec3f(0.006,0.12,0.135),shelf);
+     return body*(ambient+solar*max(0.,day))*(1.-fresnel)
+-        + fresnel*(sky*ambient*(.73+.43*slick) + solar*glint*smoothstep(0.,0.12,day));
++        + fresnel*(sky*ambient + solar*glint*smoothstep(0.,0.12,day));
+ }
+ 
+ @fragment fn fs(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+@@ -185,16 +155,12 @@
+     let n = normalize(normal);
+     let deg = vec2f(atan2(n.y,n.x),asin(clamp(n.z,-1.,1.))) * 57.29578;
+     let width = max(fwidth(deg),vec2f(1e-6));
+-    let dz = fwidth(z);
+-    let ortho_uv = (deg-vec2f(-155.512,19.872))/vec2f(.512,-.512);
+-    let du = dpdx(ortho_uv);
+-    let dv = dpdy(ortho_uv);
+     if hit || ground {
+         let q = f.g_c.w+t*(a*t-2.*b);
+         let h = max(0.,q*0.5*f.sun.w);
+         let day = dot(n,sun);
+         let solar = sun_filter(h*0.001,day)*cloud_shadow(f.offset.xyz+ray*(t*f.sun.w),h*0.001,day,t*f.sun.w);
+-        let ambient = vec3f(0.21,0.29,0.43)*mix(1.,.86,smoothstep(3000.,25000.,t*f.sun.w))*smoothstep(-0.075,0.24,day);
++        let ambient = vec3f(0.21,0.29,0.43)*smoothstep(-0.075,0.24,day);
+         let uv = deg/vec2f(360.,-180.)+0.5;
+         var map = textureSampleLevel(world,linear_sampler,uv,0.);
+         let seam = min(uv.x,1.-uv.x)*f32(textureDimensions(world).x);
+@@ -220,15 +186,6 @@
+             map = vec4f(mix(map.rgb,vec3f(0.037,0.049,0.021),blue),map.a);
+         }
+         var albedo = map.rgb*1.55;
+-        let edge = min(ortho_uv,1.-ortho_uv);
+-        let feather = smoothstep(.0,.085,min(edge.x,edge.y));
+-        let hd = f.mesh_eye.w==0. && textureDimensions(ortho).x>1u && feather>0. && map.a>0.;
+-        var slope = vec2f(0.);
+-        if hd {
+-            let sample = textureSampleGrad(ortho,oblique,ortho_uv,du,dv);
+-            albedo = albedo*(1.-feather*sample.a)+feather*.25*sample.rgb;
+-            slope = textureSampleGrad(aspect,oblique,ortho_uv,du,dv).rg*2.-1.;
+-        }
+         var surface = n;
+         var ao = 1.;
+         var shade = 1.;
+@@ -240,11 +197,6 @@
+             let p = f.offset.xyz+pos;
+             let distance = length(p);
+             shade = visibility(pos,surface);
+-            if hd {
+-                let east = normalize(vec3f(-n.y,n.x,0.));
+-                let measured = east*slope.x+cross(n,east)*slope.y+n*sqrt(max(.001,1.-dot(slope,slope)));
+-                surface = normalize(mix(surface,measured,feather*smoothstep(2400.,4200.,distance)));
+-            }
+             if distance<3500. {
+                 let stone = select((terrain.a-0.04)/0.42,-1.,terrain.a>=0.5);
+                 ao = select(0.9,terrain.a*2.-1.,terrain.a>=0.5);
+@@ -259,14 +211,21 @@
+             }
+         }
+         let light = max(0.,dot(surface,sun))*shade*smoothstep(0.,0.012,day);
+-        let land = albedo*ambient*ao*(1.+0.42*(1.-smoothstep(0.08,0.35,day))) + ((2.35+.18*smoothstep(3500.,18000.,dist))*albedo+specular)*solar*light*sqrt(ao);
++        let land = albedo*ambient*ao*(1.+0.42*(1.-smoothstep(0.08,0.35,day))) + (2.35*albedo+specular)*solar*light*sqrt(ao);
+         source = land;
+         if map.a<1. {
+             source = mix(water(n,ray,dist,day,ambient,solar,shelf),land,map.a);
+         }
+         source += grid(deg,width,day);
+     }
+-    let cloud = reconstruct(pixel.xy,z,dz);
++    let uv = pixel.xy/vec2f(1600.,1000.);
++    let delta = vec2f(1.3/1600.,1.3/1000.);
++    var cloud = vec4f(0.);
++    if f.weather.w==5. || f.weather.w==2. {cloud=textureSampleLevel(clouds,linear_sampler,uv,0.);}
++    else if f.weather.x>0. && f.weather.w!=3. { cloud = 0.25*(textureSampleLevel(clouds,linear_sampler,uv+delta,0.)
++        +textureSampleLevel(clouds,linear_sampler,uv-delta,0.)
++        +textureSampleLevel(clouds,linear_sampler,uv+vec2f(delta.x,-delta.y),0.)
++        +textureSampleLevel(clouds,linear_sampler,uv+vec2f(-delta.x,delta.y),0.)); }
+     if f.weather.w==1. || f.weather.w==2. {return vec4f(0.,0.,0.,cloud.z);}
+     let radiance = air(ray,qr,a,b,t,source,cloud)*f.weather.y;
+     return expose(radiance,pixel);
+--- a/src/frame.wgsl
++++ b/src/frame.wgsl
+@@ -11,8 +11,8 @@
+     light_y: vec4f,
+     summit: vec4f,
+     wave_origin: vec4f,
+-    mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres; w: base image only
+-    weather: vec4f, // clouds enabled, exposure multiplier, calibration, offline probe
++    mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres
++    weather: vec4f, // clouds enabled, exposure multiplier, calibration
+     shadow_origin: vec4f,
+ }
+ @group(0) @binding(0) var<uniform> f: Frame;
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -19,15 +19,15 @@
+ mod viewer;
+ 
+ const USAGE: &str =
+-    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--record FILE] [--replay FILE] [--once]
++    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--grid] [--record FILE] [--replay FILE] [--once]
+ apsinaut --bench empty|earth|soak
+-apsinaut --review views|bench|movie|errors|ablate|reference
++apsinaut --review views|bench|movie|errors|ablate
+ apsinaut --verify | --verify-switches
+ apsinaut --tour sunset|scan [--once]
+ apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
+ 
+ Tab next body, WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
+-comma/period exposure, Z/X field of view, C clear sky, I toggle regional imagery, 0 reset photo settings
++comma/period exposure, Z/X field of view, C clear sky, 0 reset photo settings
+ 1-8 presets (7 low sun, 8 coast), T rim walk, Space pause/resume, R restart, G grid, B clear, P capture, Esc quit";
+ 
+ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -42,7 +42,6 @@
+     let mut once = false;
+     let mut grid = false;
+     let mut detail = true;
+-    let mut imagery = true;
+     let mut bench_mode = None;
+     let mut switches = false;
+     let mut verify_mode = false;
+@@ -74,7 +73,6 @@
+             "--verify-switches" => switches = true,
+             "--verify" => verify_mode = true,
+             "--no-detail" => detail = false,
+-            "--no-imagery" => imagery = false,
+             "--sphere" => sphere = true,
+             "--record" => record = Some(args.next().ok_or(USAGE)?),
+             "--replay" => replay = Some(args.next().ok_or(USAGE)?),
+@@ -125,13 +123,6 @@
+     }
+     std::fs::create_dir_all("runs")?;
+     let detail = detail.then(bodies::detail_path);
+-    if let Some(path) = &detail
+-        && imagery
+-    {
+-        earth::REGION
+-            .set(path.with_file_name("hawaii.aps"))
+-            .unwrap();
+-    }
+     if let Some(name) = review {
+         if body != bodies::EARTH {
+             return Err(USAGE.into());
+--- a/src/render/mapped.rs
++++ b/src/render/mapped.rs
+@@ -1,48 +1,5 @@
+ //! Regional textures, weather and water for the mapped material.
+ use super::*;
+-use std::io::{self, BufReader, Read};
+-
+-// Fixed footprint, format and mip count for APS1. Decode with a strict
+-// bound and verify each chain before publishing either texture.
+-fn chain(
+-    reader: &mut impl io::BufRead,
+-    width: usize,
+-    levels: usize,
+-    channels: usize,
+-) -> io::Result<Vec<u8>> {
+-    let size: usize = (0..levels).map(|i| (width >> i).pow(2) * channels).sum();
+-    let mut data = vec![0; size];
+-    let mut decoder = flate2::bufread::ZlibDecoder::new(&mut *reader);
+-    decoder.read_exact(&mut data)?;
+-    if decoder.read(&mut [0])? != 0 {
+-        return Err(io::ErrorKind::InvalidData.into());
+-    }
+-    let mut crc = [0; 4];
+-    reader.read_exact(&mut crc)?;
+-    if crc32fast::hash(&data) != u32::from_le_bytes(crc) {
+-        return Err(io::ErrorKind::InvalidData.into());
+-    }
+-    Ok(data)
+-}
+-
+-fn region(renderer: &Renderer, path: &std::path::Path) -> io::Result<[TextureView; 2]> {
+-    let mut input = BufReader::new(std::fs::File::open(path)?);
+-    let mut magic = [0; 4];
+-    input.read_exact(&mut magic)?;
+-    if &magic != b"APS1" {
+-        return Err(io::ErrorKind::InvalidData.into());
+-    }
+-    let color = chain(&mut input, 6144, 12, 4)?;
+-    let slope = chain(&mut input, 2048, 11, 2)?;
+-    if input.read(&mut [0])? != 0 {
+-        return Err(io::ErrorKind::InvalidData.into());
+-    }
+-    Ok([
+-        renderer.texture_map(6144, 6144, TextureFormat::Rgba8Unorm, 12, &color),
+-        renderer.texture_map(2048, 2048, TextureFormat::Rg8Unorm, 11, &slope),
+-    ])
+-}
+-
+ impl Scene {
+     pub(super) fn mapped(
+         renderer: &Renderer,
+@@ -102,57 +59,12 @@
+         let repeat = device.create_sampler(&SamplerDescriptor {
+             address_mode_u: AddressMode::Repeat,
+             address_mode_v: AddressMode::Repeat,
+-            address_mode_w: AddressMode::Repeat,
+             mag_filter: FilterMode::Linear,
+             min_filter: FilterMode::Linear,
+             mipmap_filter: FilterMode::Linear,
+             ..Default::default()
+         });
+         let weather = map(crate::earth::WEATHER, TextureFormat::Rg8Unorm, 11);
+-        let coverage = map(crate::earth::COVERAGE, TextureFormat::R8Unorm, 12);
+-        let volume = device
+-            .create_texture_with_data(
+-                &renderer.queue,
+-                &TextureDescriptor {
+-                    label: Some("cumulus"),
+-                    size: Extent3d {
+-                        width: 128,
+-                        height: 128,
+-                        depth_or_array_layers: 128,
+-                    },
+-                    mip_level_count: 1,
+-                    sample_count: 1,
+-                    dimension: TextureDimension::D3,
+-                    format: TextureFormat::R8Unorm,
+-                    view_formats: &[],
+-                    usage: TextureUsages::TEXTURE_BINDING,
+-                },
+-                util::TextureDataOrder::LayerMajor,
+-                crate::earth::BILLOWS,
+-            )
+-            .create_view(&Default::default());
+-        let [patch, aspect] = crate::earth::REGION
+-            .get()
+-            .and_then(|path| match region(renderer, path) {
+-                Ok(maps) => Some(maps),
+-                Err(e) => {
+-                    eprintln!("{}: {e}, using base imagery", path.display());
+-                    None
+-                }
+-            })
+-            .unwrap_or_else(|| {
+-                [
+-                    renderer.texture_map(1, 1, TextureFormat::Rgba8Unorm, 1, &[0; 4]),
+-                    renderer.texture_map(1, 1, TextureFormat::Rg8Unorm, 1, &[128; 2]),
+-                ]
+-            });
+-        let oblique = device.create_sampler(&SamplerDescriptor {
+-            mag_filter: FilterMode::Linear,
+-            min_filter: FilterMode::Linear,
+-            mipmap_filter: FilterMode::Linear,
+-            anisotropy_clamp: 8,
+-            ..Default::default()
+-        });
+         let layer = device
+             .create_texture(&TextureDescriptor {
+                 label: Some("cloud integrals"),
+@@ -188,8 +100,6 @@
+                 BindingResource::TextureView(&weather),
+                 BindingResource::Sampler(&repeat),
+                 BindingResource::TextureView(&mesh.depth),
+-                BindingResource::TextureView(&coverage),
+-                BindingResource::TextureView(&volume),
+             ],
+         );
+         let scene = Pass::new(
+@@ -219,10 +129,6 @@
+                 BindingResource::TextureView(&waves),
+                 BindingResource::TextureView(&weather),
+                 BindingResource::TextureView(&layer),
+-                BindingResource::TextureView(&coverage),
+-                BindingResource::TextureView(&patch),
+-                BindingResource::TextureView(&aspect),
+-                BindingResource::Sampler(&oblique),
+             ],
+         );
+ 
+@@ -233,18 +139,3 @@
+         }
+     }
+ }
+-
+-#[test]
+-fn bounded_mip_chain() {
+-    use std::io::Write;
+-    let data = [17; 20]; // 2x2 RGBA and the final 1x1 level
+-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+-    z.write_all(&data).unwrap();
+-    let mut bytes = z.finish().unwrap();
+-    bytes.extend(crc32fast::hash(&data).to_le_bytes());
+-    assert_eq!(chain(&mut bytes.as_slice(), 2, 2, 4).unwrap(), data);
+-    assert!(chain(&mut bytes.as_slice(), 2, 1, 4).is_err());
+-    assert!(chain(&mut &bytes[..bytes.len() - 1], 2, 2, 4).is_err());
+-    *bytes.last_mut().unwrap() ^= 1;
+-    assert!(chain(&mut bytes.as_slice(), 2, 2, 4).is_err());
+-}
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -17,7 +17,6 @@
+     pub empty: bool,
+     pub probe: Probe,
+     pub grid: bool,
+-    pub base_image: bool,
+     pub mask: bool,
+     pub ground_probe: bool,
+     pub coverage: bool,
+@@ -33,11 +32,10 @@
+     Opacity,
+     Reference,
+     SkipReconstruction,
+-    LegacyJitter,
++    Midpoint,
+     Bilinear,
+     NoDither,
+     Stratified,
+-    ReferenceColor,
+ }
+ 
+ struct Pass {
+@@ -457,7 +455,7 @@
+                 .ecef(shape)
+                 .rem_euclid(bevy_math::DVec3::splat(1024.))
+                 .extend(0.),
+-            (fixed - view.origin).extend(mode.base_image as u8 as f64),
++            (fixed - view.origin).extend(0.),
+             bevy_math::DVec4::new(
+                 (body.environment.clouds_km.is_some() && !pose.photo.clear) as u8 as f64,
+                 pose.photo.ev.exp2(),
+--- a/src/review.rs
++++ b/src/review.rs
+@@ -66,16 +66,11 @@
+             p.pitch = -27_f64.to_radians();
+         }
+         terrain.settle(p);
+-        if renderer.reference {
+-            renderer.draw(p, mode(Probe::ReferenceColor), terrain);
+-            screenshot(renderer, &format!("{name}-reference"))?;
+-            continue;
+-        }
+         renderer.draw(p, Mode::default(), terrain);
+         for (suffix, probe) in [
+             ("", Probe::Off),
+             ("-clear", Probe::Off),
+-            ("-jitter", Probe::LegacyJitter),
++            ("-mid", Probe::Midpoint),
+             ("-linear", Probe::Bilinear),
+             ("-undithered", Probe::NoDither),
+             ("-stratified", Probe::Stratified),
+@@ -93,26 +88,16 @@
+ 
+ fn opacity(renderer: &Renderer, p: Pose, terrain: &Surface, probe: Probe) -> Vec<u8> {
+     renderer.draw(p, mode(probe), terrain);
+-    renderer
+-        .pixels()
+-        .as_chunks::<4>()
+-        .0
+-        .iter()
+-        .map(|c| c[3])
+-        .collect()
++    renderer.pixels().chunks_exact(4).map(|c| c[3]).collect()
+ }
+ 
+ pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+-    if !matches!(
+-        name,
+-        "bench" | "movie" | "errors" | "views" | "ablate" | "reference"
+-    ) {
++    if !matches!(name, "bench" | "movie" | "errors" | "views" | "ablate") {
+         return Err("unknown review mode".into());
+     }
+     let mut terrain = Surface::new(EARTH, detail);
+-    let mut renderer = pollster::block_on(Renderer::new(None, name == "bench"));
+-    renderer.reference = name == "reference";
+-    if matches!(name, "views" | "ablate" | "reference") {
++    let renderer = pollster::block_on(Renderer::new(None, name == "bench"));
++    if matches!(name, "views" | "ablate") {
+         return Ok(views(&renderer, &mut terrain, name == "ablate")?);
+     }
+     let reference = (name == "errors").then(|| {
+@@ -142,14 +127,7 @@
+             renderer.draw(initial, Mode::default(), &terrain);
+             renderer.finish_ms();
+         }
+-        let mut previous = vec![
+-            0_i16;
+-            if reference.is_some() {
+-                (WIDTH * HEIGHT) as usize
+-            } else {
+-                0
+-            }
+-        ];
++        let mut previous = vec![0_i16; (WIDTH * HEIGHT) as usize];
+         for i in 0..duration * 30 {
+             let begin = Instant::now();
+             let t = i as f64 / 30.;
+--- a/src/viewer.rs
++++ b/src/viewer.rs
+@@ -71,7 +71,6 @@
+                     },
+                 );
+             }
+-            KeyI => self.mode.base_image = !self.mode.base_image,
+             KeyG => self.mode.grid = !self.mode.grid,
+             KeyB => self.mode.empty = !self.mode.empty,
+             Equal => f.speed = (f.speed * 2.).min(32.),
+--- a/src/weather.wgsl
++++ b/src/weather.wgsl
+@@ -1,37 +1,31 @@
+-// ENU kilometres in a body-fixed frame. Neither the observer nor the local
+-// mesh rebase changes this origin.
++// Weather coordinates in kilometres relative to the survey origin. Use
++// two oblique projections so the field is continuous across faces and poles.
+ fn weather_pos(p: vec3f) -> vec3f {
+     let up = f.summit.xyz;
+     let e = normalize(vec3f(-up.y,up.x,0.));
+     return vec3f(dot(p,e),dot(p,cross(up,e)),dot(p,up))*0.001;
+ }
+ 
+-// Project the footprint in km onto each octave. Incommensurate periods and
+-// rotations avoid repeating the same 256 km tile in orbital views.
+-fn cover(p: vec3f, footprint: f32) -> f32 {
+-    let xy = p.xy+vec2f(0.14,0.055)*p.z;
+-    let lod = log2(max(footprint,0.01));
+-    let extent = max(abs(xy.x),abs(xy.y));
+-    var field = textureSampleLevel(coverage_map,wrap,xy/640.+.5,lod+2.678).r;
+-    if extent>256. {
+-        let wind = mat2x2f(0.93,-0.37,0.37,0.93)*xy;
+-        let system = textureSampleLevel(weather,wrap,wind/vec2f(750.,465.)+vec2f(.21,.74),lod+1.).r;
+-        let bank = textureSampleLevel(weather,wrap,(xy+p.yx*vec2f(-.35,.35))/181.+vec2f(.23,.72),lod+2.5).r;
+-        let cells = textureSampleLevel(weather,wrap,wind/57.+vec2f(.54,.11),lod+4.17).g;
+-        field = mix(field,.50*system+.38*bank+.36*cells-.156,smoothstep(256.,316.,extent));
+-    }
+-    if dot(p.xy,p.xy)<4. {
+-        let r = p.xy+vec2f(.18,.06)*(p.z-3.);
+-        field = mix(field,.87,1.-smoothstep(.26,.98,length(r)));
+-    }
+-    return field;
++fn cover(p: vec3f, lod: f32) -> f32 {
++    let uv = (p.xy + p.z*vec2f(0.09,0.04))/256.;
++    let large = textureSampleLevel(weather,wrap,uv+vec2f(0.23,0.72),lod).r;
++    let small = textureSampleLevel(weather,wrap,(p.xy+vec2f(-0.24,0.11)*p.z)/43.,lod+2.5).g;
++    // A compact trade-wind cumulus on the flight path. Leave a sun
++    // corridor west of the rim so the ground shadow study stays readable.
++    let r = length(p.xy-vec2f(0.18,0.05));
++    let plume = p.xy-vec2f(1.6,2.4);
++    let cell = 0.44*exp(-r*r*1.9)+0.27*exp(-dot(plume,plume)*0.21);
++    let clearing = 0.16*exp(-dot(p.xy,p.xy)/4000.);
++    let bank = (p.xy-vec2f(14.,17.))/vec2f(14.,12.);
++    return 0.69*large+0.31*small+cell-clearing-0.04+0.19*exp(-dot(bank,bank));
+ }
+ 
+ fn cloud_shadow(p: vec3f, h: f32, day: f32, dist: f32) -> f32 {
+     if f.weather.x==0. || h>=CLOUD_HIGH || day<=0. {return 1.;}
+-    let shift = max(0.,mix(CLOUD_LOW,CLOUD_HIGH,.39)-h)/max(day,.035);
++    let mu = max(day,0.035);
++    let shift = max(0.,CLOUD_MID-h)/mu;
+     let pos = weather_pos(p+f.sun.xyz*(shift*1000.));
+-    let footprint = max(.12,dist*f.offset.w/800000.+.045*shift);
+-    let shadow = smoothstep(.524,.709,cover(pos,footprint));
+-    return 1.-.86*shadow*(1.-smoothstep(CLOUD_LOW+.35,CLOUD_HIGH,h))*smoothstep(0.,.09,day);
++    let lod = log2(max(0.25,dist/340000.+0.15*shift));
++    let shadow = smoothstep(0.535,0.74,cover(pos,lod));
++    return 1.-0.82*shadow*(1.-smoothstep(CLOUD_LOW+0.6,CLOUD_HIGH,h))*smoothstep(0.,0.07,day);
+ }

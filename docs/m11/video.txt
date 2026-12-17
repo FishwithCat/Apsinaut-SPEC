@@ -1,0 +1,7 @@
+A1 240 paired poses
+A2 240 paired poses
+up 300 paired poses
+down 150 paired poses
+O1 90 paired poses
+scan 600 paired poses
+comparison.mp4 3200x1000 54.0s 1620 samples at 30 fps

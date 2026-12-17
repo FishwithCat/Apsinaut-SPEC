@@ -1,4 +1,4 @@
-// Earth-centred axes, lengths in equatorial radii. g = Q * eye,
+// Body-centred axes, lengths in equatorial radii. g = Q * eye,
 // c = eye.Q.eye - 1 evaluated in f64 before upload.
 struct Frame {
     g_c: vec4f,
@@ -11,19 +11,38 @@ struct Frame {
     light_y: vec4f,
     summit: vec4f,
     wave_origin: vec4f,
-    mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres
-    weather: vec4f, // enabled, exposure multiplier
+    mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres; w: base image only
+    weather: vec4f, // clouds enabled, exposure multiplier, calibration, offline probe
+    shadow_origin: vec4f,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const NEAR = 0.1;
 
 // Sun-space coordinates in metres. The small cascade follows the observer
-// on a whole-texel grid. The far one stays centred on the summit.
+// on a whole-texel grid. The far one uses a stable local anchor.
 fn light_clip(p: vec3f, far: bool) -> vec4f {
-    let q = select(p,p+f.offset.xyz,far);
+    let q = select(p,p+f.shadow_origin.xyz,far);
     let xy = vec2f(dot(q,f.light_x.xyz),dot(q,f.light_y.xyz));
     let snap = vec2f(f.light_x.w,f.light_y.w);
     let uv = select((xy+snap)/8.,xy/2200.,far);
     let z = dot(q,f.sun.xyz)/select(128.,8192.,far);
     return vec4f(uv,0.5+z,1.);
+}
+
+// In the far field b² and ac nearly cancel at the limb. In unit-sphere
+// coordinates the discriminant is |v|² - |eye × v|².
+fn discriminant(ray: vec3f, a: f32, b: f32) -> f32 {
+    if f.g_c.w<.5 {return b*b-a*f.g_c.w;}
+    let scale = sqrt(f.right_qz.w);
+    let v = ray*vec3f(1.,1.,scale);
+    let eye = f.g_c.xyz/vec3f(1.,1.,scale);
+    let offset = cross(eye,v);
+    return a-dot(offset,offset);
+}
+
+// Above the atmosphere the half-float cloud buffer stores distance
+// relative to the front of the reference ellipsoid (or closest approach).
+fn cloud_origin(ray: vec3f, a: f32, b: f32) -> f32 {
+    if f.g_c.w<.5 {return 0.;}
+    return (b-sqrt(max(0.,discriminant(ray,a,b))))/a;
 }

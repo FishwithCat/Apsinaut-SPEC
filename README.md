@@ -4,11 +4,55 @@
 
 | 1 · G1 西缘 | 2 · A1 10 km | 4 · O1 正下视 |
 |---|---|---|
-| [![地面](docs/m05/G1.png)](docs/m05/G1.png) | [![斜视](docs/m05/10km.png)](docs/m05/10km.png) | [![大岛](docs/m05/O1.png)](docs/m05/O1.png) |
+| [![地面](docs/m11/G1.png)](docs/m11/G1.png) | [![斜视](docs/m11/10km.png)](docs/m11/10km.png) | [![大岛](docs/m11/O1.png)](docs/m11/O1.png) |
 
-[六个机位与实拍对照](docs/M0.5.md) · [M1 性能与稳定性报告](docs/M0.6.md) · [快速上手](docs/QuickStart.txt) · [项目计划](PLAN.md)
+[M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
-## 离线运行
+## M1.3 全球离线地形与流式加载
+
+解压 [Apsinaut-M1.3-arm64.zip](dist/Apsinaut-M1.3-arm64.zip)，打开 **Apsinaut.app**。全球六面地形细化至 L8，夏威夷局部最高 L20。按 **9** 看整盘，双击山脊下降。标题栏显示脚下层级和待加载组数。全球仍用 60″ 高程和 2700 × 1350 底图，网格加密不会增加原始测量细节。
+
+默认从本机读取。只有显式指定 `--remote URL` 才会从匹配版本的 APS4 镜像补块。加 `--offline` 时只用安装包和已校验缓存。可用 `--cache DIR`、`--cache-mib 0..10240` 指定下载缓存路径和上限，默认 5 GiB。完整包无需配置服务器。
+
+[格式、缓存行为及流式回归](docs/M1.3.md) · [生成清单](assets/aps4.json) · [本地故障复测](scripts/check_stream.py)
+
+## M1.2 全球导航
+
+解压 [Apsinaut-M1.2-arm64.zip](dist/Apsinaut-M1.2-arm64.zip)，打开 **Apsinaut.app**，按 **9** 从地球上空 36,000 km 开始。也可以直接用 `target/release/apsinaut --offline --globe`。本机 ad hoc 签名，未做 Apple 公证。离线包保存在本机，其他工作区可用 `python3 scripts/package.py` 重建。
+
+| 操作 | 控制 |
+|---|---|
+| 进入日照全景，按当前视场角返回全景 | 9，H 或 Home |
+| 旋转地球，缩放 | 正下视时左键拖动，滚轮、双指滚动或捏合 |
+| 锁定并下降到离地 1.7 m | 双击地表，滚动可中途接管高度 |
+| 锁定点击处，切换中心锁定，解除锁定 | 右键，L，U |
+| 跳到当地 400 km 并下降 | J，在标题栏输入纬度,经度，回车确认，Esc 取消 |
+| 解除锁定并平视，将太阳移至当前地点正上方 | V，F |
+
+在 J 输入框中可试 `35.3606,138.7274`，也可启动时加 `--goto 35.3606,138.7274`。南纬、西经用负号。斜视时左键拖动转头。地球最高椭球高 50,000 km。夏威夷以外的地形在 M1.2 为 L6，在 M1.3 为 L8。底图分辨率有限，贴地俯视可能接近纯色，可按 **V** 看地平线。
+
+[两档全景、拾取与落地验证](docs/M1.2.md) · [跨洲轨迹](docs/m12/landing.csv) · [完整操作说明](docs/QuickStart.txt)
+
+## M1.1 夏威夷离线版
+
+解压 [Apsinaut-M1.1-arm64.zip](dist/Apsinaut-M1.1-arm64.zip)，打开 **Apsinaut.app**。本机 ad hoc 签名，未做 Apple 公证。按 **2** 或 **3** 观察云层，**4** 到轨道，**C** 切换晴空，**I** 切换夏威夷东部约 10 m 影像和配套坡向。地形和碰撞不随 I 改变。影像取自 2021 年合成，云是固定种子的模拟天气。
+
+[原图滑动对照](docs/m11/index.html) · [54 秒并排录像](runs/m11/video/comparison.mp4) · [A1 转头轨迹](docs/m11/A1.csv) · [A2 转头轨迹](docs/m11/A2.csv) · [数据与校验](assets/region.json)。录像和应用包保存在本机，其他工作区可按[复测步骤](docs/M1.1.md)生成。
+
+## 源码版
+
+默认仍播放地球路线。按 **Tab** 切换天体，从新天体的地面重新出发。切换会退出当前回放或步行，录制继续。干燥测试星体半径 1,000 km，按 **1** 到坑底、**4** 看轨道正下方、**6** 看地平线、**8** 看山峰。无水面时椭球高可以为负，最低离地仍是 1.7 m。**T** 只在地球启用。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --body dry-test
+target/release/apsinaut --bodies examples/thin.csv --body dry-test
+target/release/apsinaut --bodies examples/bodies.csv --body ochre
+```
+
+[配置格式、对照录像和实机回归](docs/M1.0.md) · [MVP1 计划](PLAN-MVP1.md)
+
+## MVP0 离线发行包
 
 解压 `dist/Apsinaut-M0.6-arm64.zip`，打开 **Apsinaut.app**。应用自带地形、底图和固定天气。采用本地 ad hoc 签名，未做 Apple 公证。可在解压目录运行 `shasum -a 256 -c SHA256SUMS` 校验。下列命令在解压目录中执行。
 
@@ -29,10 +73,10 @@
 | G2 低太阳，4.1 km 西海岸 | 7，8 |
 | 保持当前日照，沿崖缘步行约 201 m | T |
 | 曝光 − / + 0.25 EV，水平视场角 − / + 5° | 逗号 / 句号，Z / X |
-| 切换晴空，恢复 0 EV、60° 和有云 | C，0 |
+| 切换晴空，切换区域影像，恢复 0 EV、60° 和有云 | C，I，0 |
 | 经纬网，清屏，保存画面与机位，退出 | G，B，P，Esc |
 
-移动、转头、转动太阳或选择机位会暂停路线，空格从原时间点继续。数字机位恢复默认摄影设置。曝光范围 ±4 EV，视场角 35°–90°。默认往返和步行时可边播放边调摄影设置，回放已录制轨迹和轨道演示时改变摄影设置会暂停。R 退出步行并重播原路线。标题栏显示椭球高 h、离地高度 AGL、经纬度、脚下层级、绘制瓦片、待读组数、曝光、视场角和窗口帧间隔。海面近似取 h=0，最低离地 1.7 m，最高椭球高 800 km。内部固定 1600 × 1000，窗口按比例显示。
+移动、转头、转动太阳或选择机位会暂停路线，空格从原时间点继续。数字机位恢复默认摄影设置。曝光范围 ±4 EV，视场角 35°–90°。默认往返和步行时可边播放边调摄影设置，回放已录制轨迹和轨道演示时改变摄影设置会暂停。R 退出步行并重播原路线。标题栏显示椭球高 h、离地高度 AGL、经纬度、脚下层级、绘制瓦片、待读组数、曝光、视场角和窗口帧间隔。海面近似取 h=0，最低离地 1.7 m。MVP0 包的最高椭球高为 800 km，M1.2 地球为 50,000 km。内部固定 1600 × 1000，窗口按比例显示。
 
 ## 从源码构建与录制
 
@@ -41,13 +85,14 @@
 ```sh
 cargo build --release --locked
 target/release/apsinaut
+target/release/apsinaut --offline --replay docs/m12/landing.csv --once
 target/release/apsinaut --record runs/my-flight.csv
 target/release/apsinaut --replay runs/my-flight.csv --once
 ```
 
-录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，晴空开关在样本时刻切换。旧九列轨迹按默认摄影设置读取。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
+录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，极区在同一局部基底中插值航向，晴空开关在样本时刻切换。源码版在每行末尾写入天体 ID 和数据版本。回放自动选择天体，并在样本处直接切换。自定义天体需提供相同的 `--bodies` 配置。旧九列和十二列轨迹默认指向地球，九列轨迹使用默认摄影设置。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
 
-`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。复现时需匹配这两个参数和精细包。应用读取包内 `Contents/Resources/assets/detail.tiles`，开发版优先读取可执行文件同目录的 `assets/detail.tiles`，再查构建时项目目录。缺失或加 `--no-detail` 时回退到基础地形。旧轨迹低于当地地面时会自动抬升。
+`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。可选影像包 `hawaii.aps` 与精细地形同目录，读取或校验失败时回退到底图。`--no-detail` 同时停用两者，`--no-imagery` 仅停用影像包。I 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
 
 ## 验证与打包
 
@@ -56,6 +101,11 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --release --locked
 target/release/apsinaut --verify
+target/release/apsinaut --verify-switches
+target/release/apsinaut --offline --verify-stream --stream-stats
+python3 scripts/check_stream.py runs/stream-check
+target/release/apsinaut --offline --review views
+target/release/apsinaut --offline --review bench
 target/release/apsinaut --bench earth
 target/release/apsinaut --bench soak
 python3 scripts/package.py

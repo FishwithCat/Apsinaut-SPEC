@@ -1,0 +1,7 @@
+imagery-off no-asset 10 images, different: []
+imagery-off truncated 10 images, different: []
+dry dry-standalone 10 images, different: []
+A1 app vs release, equal: True
+A2 app vs release, equal: True
+O1 app vs release, equal: True
+ridge app vs release, equal: True

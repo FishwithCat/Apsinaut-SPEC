@@ -1,4 +1,4 @@
-Apsinaut   /   M0.6
+Apsinaut   /   M1.3
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -8,6 +8,16 @@ Apple Silicon · Metal · 1600 × 1000
 400 km，转向地平线，75 秒开始下降，115 秒回到原地。演示全程固定太阳。
 按空格暂停或继续，R 从头播放，Esc 退出。转头、移动或选机位即手动接管。
 
+全球浏览
+9   正下视日照全景，地球为 36,000 km。H 按当前视场角拉回全景，保留日照和航向。
+左键拖动旋转地球，斜视时拖动转头。滚轮、触控板双指滚动或捏合缩放。
+双击地表锁定并自动下降到离地 1.7 m。滚动可接管高度，保留锁定。
+右键锁定点击处，L 锁定画面中心或解除锁定，U 解除锁定并停在原处。
+V 解除锁定并平视。F 将太阳移到当前地点正上方，便于观察背光面。
+J 在标题栏输入纬度,经度（十进制度，南纬和西经用负号），回车跳到当地
+400 km 并下降。试试 35.3606,138.7274 或 19.614,110.951。Esc 取消输入。
+全球离线地形已到 L8，配有分级底图。夏威夷以外贴地俯视可能接近纯色，按 V 观察地平线。
+
 1   G1 火山口        7   G2 同位置低太阳
 2   A1 10 km         3   A2 30 km
 4   O1 400 km 俯视   5   O2 400 km 日落
@@ -16,16 +26,26 @@ T   保持当前日照，沿崖缘步行 140 秒
 
 WASD 平移，Q / E 下降和上升，方向键转头，减号 / 等号调速。
 方括号转动太阳，逗号 / 句号按 0.25 EV 减光和增光，Z / X 缩小和增大水平视场角。
+I 切换夏威夷区域影像及坡向，Tab 切换地球和干燥测试星体。
 C 切换晴空，0 恢复摄影默认值，G 显示经纬网，B 切换清屏。数字机位重置摄影设置。
 P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Finder 以根目录
 启动程序，输出位于 ~/Library/Application Support/Apsinaut/runs/。
 标题栏 h 为椭球高，AGL 为相对当前地形的离地高度。海面近似取 h=0。
 
 在终端进入解压目录后可运行
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --globe
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --goto 35.3606,138.7274
   ./Apsinaut.app/Contents/MacOS/apsinaut --tour sunset --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --tour scan --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv
   ./Apsinaut.app/Contents/MacOS/apsinaut --replay runs/my-flight.csv --once
 
-地形精细层缺失时自动使用基础层。云是固定天气演示，地形与影像来自不同时期。
+--no-imagery 仅停用区域影像包，--no-detail 同时关闭夏威夷 L10 以上地形。
+默认使用本地包。--offline 禁止网络访问，仍可读取已校验的缓存。缺包自动回退。
+--aps3 切回旧地形及底图。--stream-stats 在退出时输出请求、缓存和取消统计。
+--assets DIR 指向独立资源目录。--remote URL 仅用于匹配版本的 APS4 镜像，
+镜像须提供 20261218/face0.aps4 等分面文件及 detail.aps4，支持 HTTP Range。
+--cache DIR 指定缓存位置，--cache-mib N 设置 0 到 10240 MiB，默认 5120。
+0 停用磁盘缓存。缓存不可写时仍能浏览。
+云是固定天气演示，地形与影像来自不同时期。
 仅供观察和开发评审。数据来源和署名见 DATA.txt 与 manifests/，依赖见 ThirdParty.txt。

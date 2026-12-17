@@ -1,4 +1,6 @@
-use crate::{flight::*, geo::*, render::*, surface::Surface};
+use crate::{
+    bodies::*, flight::*, geo::*, planet::BodyDefinition, render::*, surface::Surface, tiles::Key,
+};
 use bevy_math::DVec3;
 use std::{
     fs::File,
@@ -7,7 +9,7 @@ use std::{
 
 // Independent CPU reference. On a sphere use the analytic dip, otherwise
 // transform the ECEF ray to the unit sphere and measure closest approach.
-fn horizon(earth: Earth, p: Pose, x: f64) -> f64 {
+fn horizon(earth: Ellipsoid, p: Pose, x: f64) -> f64 {
     let [right, up, forward] = p.camera();
     let focal = WIDTH as f64 * 0.5 / (0.5 * HFOV.to_radians()).tan();
     let center = forward + right * (x - WIDTH as f64 * 0.5) / focal;
@@ -79,21 +81,30 @@ fn check_view(key: u8, rgba: &[u8]) {
     }
 }
 
-pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut terrain = Surface::new(detail);
+pub fn run(
+    body: BodyDefinition,
+    detail: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terrain = Surface::new(body, detail);
     let renderer = pollster::block_on(Renderer::new(None, true));
-    for earth in [SPHERE, WGS84] {
+    crate::verify_disc::run(&renderer, &mut terrain)?;
+    if body != EARTH {
+        return verify_body(&renderer, &mut terrain);
+    }
+    crate::verify_disc::landing(&renderer, detail)?;
+    for geometry in [CHECK, EARTH] {
+        let mask_surface = Surface::new(geometry, None);
+        let earth = geometry.shape;
         for h in [1.7, 10000., 30000., 100000., 400000., 800000.] {
             let dip = (R / (R + h)).acos().to_degrees();
             let p = Pose::new(h, -dip);
             renderer.draw(
-                earth,
                 p,
                 Mode {
                     mask: true,
                     ..Default::default()
                 },
-                &terrain,
+                &mask_surface,
             );
             let pixels = renderer.pixels();
             let mut worst = 0_f64;
@@ -122,7 +133,7 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
         ("10km", 2),
         ("30km", 3),
     ] {
-        let mut pose = preset(WGS84, key);
+        let mut pose = preset(EARTH, key);
         terrain.settle(pose);
         if matches!(key, 1 | 7) {
             place(&mut pose, terrain.ground, 0.);
@@ -135,10 +146,10 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
             pose.site.h
         );
         write!(track, "{name},")?;
-        write_sample(&mut track, 0., pose)?;
+        write_sample(&mut track, 0., pose, EARTH)?;
         let mut times = Vec::new();
         for i in 0..40 {
-            renderer.draw(WGS84, pose, Mode::default(), &terrain);
+            renderer.draw(pose, Mode::default(), &terrain);
             if let Some(ms) = renderer.finish_ms()
                 && i >= 10
             {
@@ -155,13 +166,13 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
         }
         screenshot(&renderer, name)?;
         let lookup = renderer.pixels();
-        renderer.draw(WGS84, pose, Mode::default(), &terrain);
+        renderer.draw(pose, Mode::default(), &terrain);
         assert!(renderer.pixels() == lookup, "stationary {name} changed");
         if key == 4 {
             // Keep the land/ocean contrast test independent of cloud cover.
             let mut clear_pose = pose;
             clear_pose.photo.clear = true;
-            renderer.draw(WGS84, clear_pose, Mode::default(), &terrain);
+            renderer.draw(clear_pose, Mode::default(), &terrain);
             let clear = renderer.pixels();
             check_view(key, &clear);
             let mut bright = 0;
@@ -184,7 +195,6 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
             let mut direct = Vec::new();
             for i in 0..8 {
                 renderer.draw(
-                    WGS84,
                     pose,
                     Mode {
                         integrate_sun: true,
@@ -224,17 +234,17 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
         place(&mut pose, terrain.ground, t);
         terrain.reproject(pose);
         println!("cloud {t} h={}", pose.site.h);
-        renderer.draw(WGS84, pose, Mode::default(), &terrain);
+        renderer.draw(pose, Mode::default(), &terrain);
         screenshot(&renderer, &format!("cloud-{t}"))?;
     }
-    let coast = preset(WGS84, 8);
+    let coast = preset(EARTH, 8);
     terrain.settle(coast);
-    renderer.draw(WGS84, coast, Mode::default(), &terrain);
+    renderer.draw(coast, Mode::default(), &terrain);
     screenshot(&renderer, "coast")?;
     let glint = |pose| {
         let mut pose: Pose = pose;
         pose.photo.clear = true;
-        renderer.draw(WGS84, pose, Mode::default(), &terrain);
+        renderer.draw(pose, Mode::default(), &terrain);
         renderer.pixels().as_chunks::<4>().0[..(WIDTH * HEIGHT / 2) as usize]
             .iter()
             .filter(|c| c[0] > 180 && c[1] > 165)
@@ -249,7 +259,7 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
     assert!(lit > unlit + 10000);
     ground_checks(&renderer, &mut terrain)?;
     write!(track, "coast,")?;
-    write_sample(&mut track, 0., coast)?;
+    write_sample(&mut track, 0., coast, EARTH)?;
     track.flush()?;
     for (name, t) in [
         ("surface", 0.),
@@ -262,11 +272,10 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
         terrain.settle(pose);
         place(&mut pose, terrain.ground, t);
         terrain.reproject(pose);
-        renderer.draw(WGS84, pose, Mode::default(), &terrain);
+        renderer.draw(pose, Mode::default(), &terrain);
         screenshot(&renderer, name)?;
     }
     renderer.draw(
-        WGS84,
         demo(75.),
         Mode {
             grid: true,
@@ -276,7 +285,7 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
     );
     screenshot(&renderer, "grid")?;
     // Same light and viewpoint in both modes for inspecting the regional DSM.
-    let mut regional = preset(WGS84, 4);
+    let mut regional = preset(EARTH, 4);
     regional.site = Site {
         lat: 19.79_f64.to_radians(),
         lon: (-155.47_f64).to_radians(),
@@ -284,7 +293,7 @@ pub fn run(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::E
     };
     regional.pitch = (-27_f64).to_radians();
     terrain.settle(regional);
-    renderer.draw(WGS84, regional, Mode::default(), &terrain);
+    renderer.draw(regional, Mode::default(), &terrain);
     screenshot(&renderer, "MaunaKea")?;
     println!(
         "Mauna Kea L{} {} tiles",
@@ -323,7 +332,6 @@ fn coverage(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn st
         p.site.h = p.site.h.max(terrain.ground + 1.7);
         terrain.reproject(p);
         renderer.draw(
-            WGS84,
             p,
             Mode {
                 coverage: true,
@@ -407,13 +415,12 @@ fn ground_checks(
     renderer: &Renderer,
     terrain: &mut Surface,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut p = preset(WGS84, 7);
+    let mut p = preset(EARTH, 7);
     terrain.settle(p);
     p.site.h = terrain.ground + 1.7;
     terrain.reproject(p);
     let probe = |p: Pose, s: &Surface| {
         renderer.draw(
-            WGS84,
             p,
             Mode {
                 ground_probe: true,
@@ -495,7 +502,7 @@ fn ground_checks(
         )?;
         if i % 140 == 0 {
             terrain.reproject(walk);
-            renderer.draw(WGS84, walk, Mode::default(), terrain);
+            renderer.draw(walk, Mode::default(), terrain);
             screenshot(renderer, &format!("walk-{t}"))?;
         }
     }
@@ -508,8 +515,7 @@ fn ground_checks(
 // Intersect the finest available terrain triangles via the same contact
 // query as the walker. Stones and procedural normals never enter this test.
 fn elevation(terrain: &mut Surface, mut out: impl Write) -> std::io::Result<()> {
-    let mut pack = crate::tiles::Source::open(Some(&crate::surface::detail_path()));
-    let mut lines = include_str!("../assets/checkpoints.csv").lines();
+    let mut lines = crate::earth::CHECKPOINTS.lines();
     writeln!(
         out,
         "{},level,mesh_m,abs_error_m,settled_level,settled_mesh_m",
@@ -518,7 +524,7 @@ fn elevation(terrain: &mut Surface, mut out: impl Write) -> std::io::Result<()> 
     let mut errors = Vec::new();
     for line in lines {
         let v: Vec<f64> = line.split(',').map(|x| x.parse().unwrap()).collect();
-        let mut p = preset(WGS84, 4);
+        let mut p = preset(EARTH, 4);
         p.site = Site {
             lat: v[2].to_radians(),
             lon: v[3].to_radians(),
@@ -526,15 +532,14 @@ fn elevation(terrain: &mut Surface, mut out: impl Write) -> std::io::Result<()> 
         };
         terrain.settle(p);
         let up = p.site.enu()[2];
-        let key = (0..=20)
-            .rev()
-            .map(|l| crate::tiles::Key::at(up, l))
-            .find(|k| pack.entries.contains_key(k))
-            .unwrap();
-        let mesh = pack
-            .read(key)?
-            .ground(p.site, &terrain.patterns[0])
-            .expect("DEM point inside tile");
+        // The pinned foot follows the finest balanced group actually
+        // supplied by this run, including when it came from disk cache.
+        let key = Key::at(up, terrain.level);
+        let mesh = terrain
+            .tile(key)
+            .ground(WGS84, p.site, &terrain.patterns[0])
+            .expect("DEM point inside tile")
+            .0;
         let e = (v[4] + v[5] - mesh).abs();
         errors.push(e);
         writeln!(
@@ -556,9 +561,10 @@ fn elevation(terrain: &mut Surface, mut out: impl Write) -> std::io::Result<()> 
     out.flush()
 }
 
+#[cfg(feature = "earth-data")]
 #[test]
 fn dem_accuracy() {
-    let mut surface = Surface::new(Some(&crate::surface::detail_path()));
+    let mut surface = Surface::new(EARTH, Some(&crate::bodies::detail_path()));
     elevation(&mut surface, std::io::sink()).unwrap();
 }
 
@@ -566,7 +572,7 @@ fn dem_accuracy() {
 // A hard switch between cloud models would show up even for a 20 cm step.
 fn continuity(renderer: &Renderer, terrain: &mut Surface) {
     let draw = |pose, surface: &Surface| {
-        renderer.draw(WGS84, pose, Mode::default(), surface);
+        renderer.draw(pose, Mode::default(), surface);
         renderer.pixels()
     };
     for (t, h) in [(23., 2000.), (26., 3000.), (28., 4000.)] {
@@ -596,7 +602,7 @@ fn continuity(renderer: &Renderer, terrain: &mut Surface) {
         let mut turn = p;
         turn.yaw += 2.5;
         terrain.settle(turn);
-        renderer.draw(WGS84, turn, Mode::default(), terrain);
+        renderer.draw(turn, Mode::default(), terrain);
         terrain.settle(p);
         assert!(old_tiles == terrain.visible, "terrain changed after turn");
         assert!(old_casters == terrain.casters, "casters changed after turn");
@@ -613,7 +619,7 @@ fn continuity(renderer: &Renderer, terrain: &mut Surface) {
         assert!(peak <= 1 && n <= (WIDTH * HEIGHT * 3 / 10000) as usize);
         assert!(returned == draw(p, terrain), "stationary cloud changed");
     }
-    let mut p = preset(WGS84, 2);
+    let mut p = preset(EARTH, 2);
     terrain.settle(p);
     let mut last = 0;
     for ev in [-1., 0., 1.] {
@@ -622,4 +628,283 @@ fn continuity(renderer: &Renderer, terrain: &mut Surface) {
         assert!(sum > last);
         last = sum;
     }
+}
+
+fn verify_body(
+    renderer: &Renderer,
+    terrain: &mut Surface,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let body = terrain.body;
+    let mut report = BufWriter::new(File::create("runs/surface.csv")?);
+    writeln!(
+        report,
+        "body,version,time_s,height_m,ground_m,agl_m,level,error_m,normal_x,normal_y,normal_z,status"
+    )?;
+    let mut first = None;
+    for t in [0., 10., 14.5, 16., 20., 24., 29., 32.] {
+        let (mut p, agl) = compare(t, body);
+        terrain.settle(p);
+        let query = terrain.query(p.site).expect("surface under observer");
+        assert_eq!(query.status, crate::surface::Readiness::Ready);
+        assert_eq!(query.layer, body.layer);
+        assert!(!query.water);
+        assert!(query.normal.is_normalized() && query.normal.dot(p.site.enu()[2]) > 0.);
+        assert!(query.error.is_finite() && query.error >= 0.);
+        p.site.h = query.height + agl;
+        terrain.reproject(p);
+        assert!((p.site.h - query.height - agl).abs() < 1e-6);
+        if !body.analytic() && agl == 1.7 {
+            assert!(p.site.h < 0. && (query.height + 1450.).abs() < 0.1);
+        }
+        writeln!(
+            report,
+            "{},{},{t},{},{},{agl},{},{},{},{},{},{:?}",
+            body.name(),
+            query.layer.version,
+            p.site.h,
+            query.height,
+            query.level,
+            query.error,
+            query.normal.x,
+            query.normal.y,
+            query.normal.z,
+            query.status
+        )?;
+        // Complete the first upload before comparing two steady-state
+        // draws. The first-frame test uses the cold cut in switches().
+        renderer.draw(p, Mode::default(), terrain);
+        renderer.finish_ms();
+        renderer.draw(p, Mode::default(), terrain);
+        if matches!(t, 0. | 10. | 16. | 32.) {
+            screenshot(renderer, &format!("view-{t}"))?
+        }
+        let pixels = renderer.pixels();
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|rgba| rgba[0] > 20)
+                .count()
+                > 5000
+        );
+        let mut clear = p;
+        clear.photo.clear = true;
+        renderer.draw(clear, Mode::default(), terrain);
+        let second = renderer.pixels();
+        let diff = pixels.iter().zip(&second).map(|(a, b)| a.abs_diff(*b));
+        let mae = diff.clone().map(u64::from).sum::<u64>() as f64 / (WIDTH * HEIGHT * 3) as f64;
+        println!(
+            "t={t} cloud toggle RGB MAE {mae:.6}/255, peak {}",
+            diff.max().unwrap()
+        );
+        assert!(mae < 0.005, "unexpected cloud contribution");
+        assert!(!renderer.clouds_allocated());
+        let pos = p.site.ecef(body.shape);
+        let start = first.get_or_insert(pos);
+        if t == 32. {
+            assert!(pos.distance(*start) < 0.1)
+        }
+        if t == 16. {
+            let mut sky = p;
+            sky.pitch = std::f64::consts::FRAC_PI_2;
+            terrain.reproject(sky);
+            renderer.draw(sky, Mode::default(), terrain);
+            let sky_pixels = renderer.pixels();
+            screenshot(renderer, "sky")?;
+            // On small bodies the steep rim can occlude the corners even
+            // at the zenith. Test only rays with no terrain intersection.
+            renderer.draw(
+                sky,
+                Mode {
+                    coverage: true,
+                    ..Default::default()
+                },
+                terrain,
+            );
+            let coverage = renderer.pixels();
+            let sky_only = sky_pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(coverage.as_chunks::<4>().0)
+                .filter(|(_, mask)| mask[0] == 0);
+            assert!(sky_only.clone().count() > 10000);
+            let blue = sky_only.filter(|(rgba, _)| rgba[2] > 12).count();
+            println!(
+                "{} floor {} m, AGL {agl}, L{}, blue sky pixels {blue}",
+                body.name(),
+                query.height,
+                query.level
+            );
+            if body.environment.atmosphere.is_none() {
+                assert_eq!(blue, 0)
+            } else {
+                assert!(blue > 10000)
+            }
+        }
+    }
+    report.flush()?;
+    if !body.analytic() {
+        for key in [1, 8, 2, 4, 6] {
+            let mut p = preset(body, key);
+            terrain.settle(p);
+            if key == 8 {
+                assert!(terrain.ground > 2000.)
+            }
+            if key == 1 {
+                p.site.h = terrain.ground + 1.7;
+            }
+            terrain.reproject(p);
+            renderer.draw(p, Mode::default(), terrain);
+            screenshot(renderer, &format!("preset-{key}"))?;
+            // Limit the full-coverage assertion to a nadir cone safely
+            // inside the limb, including configurations smaller than DRY.
+            if p.site.h < body.shape.a * 0.5 {
+                p.pitch = -std::f64::consts::FRAC_PI_2;
+                terrain.settle(p);
+                p.site.h = p.site.h.max(terrain.ground + 1.7);
+                terrain.reproject(p);
+                renderer.draw(
+                    p,
+                    Mode {
+                        coverage: true,
+                        ..Default::default()
+                    },
+                    terrain,
+                );
+                assert!(
+                    renderer
+                        .pixels()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|px| px[0] > 0),
+                    "gap at {key}"
+                );
+            }
+        }
+    }
+    println!(
+        "{} {:?} Metal bytes {}",
+        body.name(),
+        body.environment,
+        renderer.metal_bytes()
+    );
+    Ok(())
+}
+
+// Exercise the interactive switch path with real queued reads and one Metal
+// device. The first cut of each view is deterministic (six roots only).
+pub fn switches(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let renderer = pollster::block_on(Renderer::new(None, false));
+    let mut app = simulation(EARTH, None, detail);
+    let mut report = BufWriter::new(File::create("runs/switches.csv")?);
+    writeln!(
+        report,
+        "switch,body,generation,pending,metal_bytes,frame_crc"
+    )?;
+    let mut expected = [None; 2];
+    for i in 0..=20 {
+        let body = [EARTH, DRY][i % 2];
+        if i > 0 {
+            app.world_mut().resource_mut::<Flight>().switch(body);
+        } else {
+            // Start from a cold cut so the initial view also has pending work.
+            app.insert_non_send_resource(Surface::new(body, detail));
+        }
+        app.update();
+        let f = app.world().resource::<Flight>();
+        let s = app.world().non_send_resource::<Surface>();
+        assert_eq!(body, s.body);
+        assert!(s.pending() > 0 && s.cached() == 0);
+        renderer.draw(f.pose, Mode::default(), s);
+        let checksum = crc32fast::hash(&renderer.pixels());
+        let bytes = renderer.metal_bytes();
+        let (crc, allocation) = *expected[i % 2].get_or_insert((checksum, bytes));
+        assert_eq!(checksum, crc, "residual scene state after switch {i}");
+        assert!(
+            bytes <= allocation + 4 * 1024 * 1024,
+            "Metal allocation grew after switch {i}"
+        );
+        writeln!(
+            report,
+            "{i},{},{},{},{bytes},{checksum:08x}",
+            body.name(),
+            s.generation,
+            s.pending()
+        )?;
+    }
+    let [Some((a, earth)), Some((b, dry))] = expected else {
+        unreachable!()
+    };
+    assert_ne!(a, b);
+    assert!(dry < earth);
+    report.flush()?;
+    println!("20 switches, repeatable root images, Metal bytes earth={earth} dry={dry}");
+    Ok(())
+}
+
+/// Runs without a GPU. The fault fixture compares these same poses across
+/// local, cold, warm, offline, degraded and recovered views.
+pub fn streaming(detail: Option<&std::path::Path>) -> std::io::Result<()> {
+    use std::time::Instant;
+    let start = Instant::now();
+    let mut surface = Surface::new(EARTH, detail);
+    let mut p = preset(EARTH, 4);
+    p.pitch = -std::f64::consts::FRAC_PI_2;
+    surface.update(p);
+    assert_eq!(surface.cached(), 0);
+    println!(
+        "first root cut {:.3} ms",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    crate::surface::closed(&surface);
+    let mut log = BufWriter::new(File::create("runs/stream.csv")?);
+    writeln!(
+        log,
+        "pass,site,face,level,height_m,status,failed,settled_ms"
+    )?;
+    let sites = [
+        ("Fuji", 35.3606_f64, 138.7274_f64),
+        ("Wenchang", 19.614, 110.951),
+        ("Everest", 27.988, 86.925),
+        ("DeadSea", 31.5, 35.5),
+        ("Sahara", 24., 12.),
+        ("Amazon", -3., -60.),
+        ("Antarctica", -80., 0.),
+        ("north", 90., 0.),
+        ("date-line", 66., 180.),
+        ("edge-west", 28., 44.9999),
+        ("edge-east", 28., 45.0001),
+        ("corner", 35.26438968, 135.),
+        ("Hawaii", ORIGIN.lat.to_degrees(), ORIGIN.lon.to_degrees()),
+    ];
+    for pass in 0..2 {
+        for (name, lat, lon) in sites {
+            let now = Instant::now();
+            p.site = Site {
+                lat: lat.to_radians(),
+                lon: lon.to_radians(),
+                h: 10000.,
+            };
+            surface.update(p);
+            crate::surface::closed(&surface);
+            surface.settle(p);
+            let elapsed = now.elapsed().as_secs_f64() * 1000.;
+            let q = surface.query(p.site).unwrap();
+            assert!(q.height.is_finite() && q.height == surface.ground && q.layer == EARTH.layer);
+            crate::surface::closed(&surface);
+            writeln!(
+                log,
+                "{pass},{name},{},{},{:.6},{:?},{},{elapsed:.3}",
+                Key::at(p.site.enu()[2], 0).face,
+                q.level,
+                q.height,
+                q.status,
+                surface.failures()
+            )?;
+        }
+    }
+    log.flush()
 }

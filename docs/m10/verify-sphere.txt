@@ -1,0 +1,10 @@
+t=0 cloud toggle RGB MAE 0.000000/255, peak 0
+t=10 cloud toggle RGB MAE 0.000000/255, peak 0
+t=14.5 cloud toggle RGB MAE 0.000000/255, peak 0
+t=16 cloud toggle RGB MAE 0.000000/255, peak 0
+sphere floor 0 m, AGL 1.7, L0, blue sky pixels 1600000
+t=20 cloud toggle RGB MAE 0.000000/255, peak 0
+t=24 cloud toggle RGB MAE 0.000000/255, peak 0
+t=29 cloud toggle RGB MAE 0.000000/255, peak 0
+t=32 cloud toggle RGB MAE 0.000000/255, peak 0
+sphere Environment { atmosphere: Some(Atmosphere { radius: 6371.0, top: 100.0, rayleigh: DVec3(0.0058, 0.0135, 0.0331), mie: 0.0044, ozone: DVec3(0.00065, 0.00188, 8.5e-5) }), clouds_km: None, water_m: None } Metal bytes 65732608

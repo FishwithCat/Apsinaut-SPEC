@@ -1,0 +1,20 @@
+
+running 15 tests
+test atmosphere::tests::eclipse_and_extinction ... ok
+test flight::tests::ground_presets_and_rim_crossing ... ok
+test flight::tests::review_views ... ok
+test flight::tests::matched_track_closes_on_same_view ... ok
+test render::mapped::bounded_mip_chain ... ok
+test geo::tests::geodetic_round_trip ... ok
+test routes::small_body_limb_is_inside_comparison_frame ... ok
+test bodies::tests::catalog_keeps_shape_and_identity_independent ... ok
+test terrain::airborne_origin_limits_uploads_and_near_ground_roundoff ... ok
+test flight::tests::horizon_tours ... ok
+test review::turn_returns_to_locked_preset ... ok
+test terrain::vertex_cache_handles_reorder_capacity_and_origin ... ok
+test tiles::tests::all_stitch_patterns_cover_the_square_once ... ok
+test flight::tests::dry_flight_and_manual_descent_keep_signed_ground ... ok
+test surface::tests::procedural_floor_peak_and_seams ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+

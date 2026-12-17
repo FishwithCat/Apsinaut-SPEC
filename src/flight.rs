@@ -1,165 +1,45 @@
-use crate::{
-    geo::*,
-    surface::{ORIGIN, Surface},
-};
+use crate::navigation::{EYE_HEIGHT, Target, drag};
+use crate::{bodies::*, geo::*, planet::BodyDefinition, surface::Surface};
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
-use bevy_math::DVec3;
+use bevy_math::{DVec2, DVec3};
 use std::{
     f64::consts::FRAC_PI_2,
     fs,
     io::{self, Write},
 };
 
-pub const END: f64 = 120.;
-fn smooth(t: f64) -> f64 {
-    let x = t.clamp(0., 1.);
-    x * x * (3. - 2. * x)
-}
-
-// Shape-preserving cubic interpolation with a shared slope at each key.
-// The height profile has zero velocity where it meets the ground and orbit.
-fn height(t: f64) -> f64 {
-    let keys = [
-        (15., 1.7, 0.),
-        (35., 10000., 1200.),
-        (42., 30000., 5000.),
-        (48., 100000., 22000.),
-        (55., 400000., 0.),
-    ];
-    for pair in keys.windows(2) {
-        let [(a, h, v), (b, k, w)] = [pair[0], pair[1]];
-        if t <= b {
-            let x = ((t - a) / (b - a)).clamp(0., 1.);
-            return h + (k - h) * smooth(x) + (b - a) * x * (1. - x) * ((1. - x) * v - x * w);
-        }
-    }
-    400000.
-}
-
-pub fn demo(t: f64) -> Pose {
-    route(t, WGS84)
-}
-
-fn leg(t: f64) -> f64 {
-    if t <= 75. {
-        t
-    } else {
-        55. * ((115. - t) / 40.).max(0.)
-    }
-}
-// Use a nominal summit height for selecting the cut, then resolve the
-// surface-relative part of the route against this frame's actual triangles.
-const SUMMIT: f64 = 1161.;
-pub fn route(t: f64, earth: Earth) -> Pose {
-    let leg = leg(t);
-    let mut pose = Pose::new(
-        height(leg),
-        -8. + 10. * smooth(leg / 15.) - 92. * smooth((leg - 15.) / 40.)
-            + 70.2 * smooth((t - 55.) / 20.) * (1. - smooth((t - 75.) / 10.)),
-    );
-    if earth == SPHERE {
-        pose.site.lon += 18. * smooth(leg / 15.) / (R * pose.site.lat.cos());
-        return pose;
-    }
-    // Walk along the western rim. Preserve the absolute 10 km and orbital keys.
-    let origin = ORIGIN;
-    let walk = smooth(leg / 15.);
-    pose.site.lat = origin.lat + 18. * walk / R;
-    pose.site.lon = origin.lon + (1.2 + 1.6 * walk) / (R * origin.lat.cos());
-    pose.site.h += SUMMIT * (1. - smooth((leg - 15.) / 20.));
-    pose.yaw = 70_f64.to_radians() * (1. - smooth((leg - 15.) / 40.));
-    pose.pitch -= (6. * (1. - walk) + 5. * (std::f64::consts::PI * walk).sin()).to_radians();
-    let [east, north, up] = origin.enu();
-    pose.sun = (-0.49 * east + 0.09 * north + up).normalize();
-    pose
-}
-
-pub fn preset(earth: Earth, key: u8) -> Pose {
-    let (time, pitch) = match key {
-        1 => return route(0., earth),
-        7 => {
-            let mut p = route(0., earth);
-            let [e, n, u] = p.site.enu();
-            let (s, c) = 9_f64.to_radians().sin_cos();
-            let (sa, ca) = 115_f64.to_radians().sin_cos();
-            p.sun = (e * sa + n * ca) * c + u * s;
-            return p;
-        }
-        8 => {
-            let mut p = route(55., earth);
-            p.site = Site {
-                lat: 19.61_f64.to_radians(),
-                lon: (-155.92_f64).to_radians(),
-                h: 4100.,
-            };
-            p.yaw = 251_f64.to_radians();
-            p.pitch = -24_f64.to_radians();
-            let [e, n, u] = p.site.enu();
-            p.sun = (-0.87 * e - 0.17 * n + 0.48 * u).normalize();
-            return p;
-        }
-        2 => (35., -4.),
-        3 => (42., -6.),
-        4 => return route(55., earth),
-        5 => (75., -19.8),
-        6 => (75., -27.3),
-        _ => unreachable!(),
-    };
-    let mut p = route(time, earth);
-    p.pitch = f64::to_radians(pitch);
-    if key == 6 {
-        p.site.h = 800000.;
-    }
-    if key == 5 && earth == WGS84 {
-        let [east, north, up] = p.site.enu();
-        let (s, c) = (-19.46_f64).to_radians().sin_cos();
-        let (sa, ca) = (-6_f64).to_radians().sin_cos();
-        p.sun = (east * sa + north * ca) * c + up * s;
-    }
-    p
-}
-
-// Surveyed western rim, metres north/east of ORIGIN. Turn inland at
-// the southern slump, then pass through G1 and follow the lip north.
-pub const WALK_END: f64 = 140.;
-pub fn rim_walk(t: f64, sun: DVec3) -> Pose {
-    let north = -68. + 196. * (t / WALK_END).clamp(0., 1.);
-    let east = 1.2 - 15. * (1. - smooth((north + 68.) / 55.)) - 5. * smooth(north / 35.)
-        + 16. * smooth((north - 62.) / 66.);
-    let mut p = demo(0.);
-    p.site.lat += north / R;
-    p.site.lon = ORIGIN.lon + east / (R * ORIGIN.lat.cos());
-    p.yaw = (70. - 26. * (north / 21.).sin()).to_radians();
-    p.pitch = (-14. - 6. * (north / 14.).sin()).to_radians();
-    p.sun = sun;
-    p
-}
-
-pub fn place(p: &mut Pose, ground: f64, t: f64) {
-    p.site.h = height(leg(t)) + ground * (1. - smooth((leg(t) - 15.) / 20.));
-}
-
+pub use crate::routes::*;
 const LEGACY: &str =
     "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z";
-pub const HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z,ev,hfov_deg,clear";
-pub fn write_sample(out: &mut impl Write, t: f64, p: Pose) -> io::Result<()> {
+const PHOTO_HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z,ev,hfov_deg,clear";
+pub const HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z,ev,hfov_deg,clear,body,version";
+pub fn write_sample(out: &mut impl Write, t: f64, p: Pose, body: BodyDefinition) -> io::Result<()> {
     let Site { lat, lon, h } = p.site;
     writeln!(
         out,
-        "{t},{lat},{lon},{h},{},{},{},{},{},{},{},{}",
-        p.yaw, p.pitch, p.sun.x, p.sun.y, p.sun.z, p.photo.ev, p.photo.hfov, p.photo.clear as u8
+        "{t},{lat},{lon},{h},{},{},{},{},{},{},{},{},{},{}",
+        p.yaw,
+        p.pitch,
+        p.sun.x,
+        p.sun.y,
+        p.sun.z,
+        p.photo.ev,
+        p.photo.hfov,
+        p.photo.clear as u8,
+        body.name(),
+        body.layer.version
     )
 }
 
-pub struct Track(Vec<(f64, Pose)>);
+pub struct Track(Vec<(f64, Pose, BodyDefinition)>);
 impl Track {
-    pub fn load(path: &str) -> Result<Self, String> {
+    pub fn load(path: &str, catalog: &Catalog) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        Self::parse(&text)
+        Self::parse(&text, catalog)
     }
 
-    pub fn tour(name: &str) -> Result<Self, String> {
+    pub fn tour(name: &str, body: BodyDefinition) -> Result<Self, String> {
         let duration = match name {
             "sunset" => 12,
             "scan" => 20,
@@ -169,34 +49,57 @@ impl Track {
         for i in 0..=duration * 30 {
             let t = i as f64 / 30.;
             let u = smooth(t / duration as f64);
-            let mut p = preset(WGS84, 5);
+            let mut p = preset(body, 5);
             if name == "sunset" {
                 let up = p.site.enu()[2];
                 let horizontal = (p.sun - up * up.dot(p.sun)).normalize();
-                let (s, c) = (-17.46 - 4. * u).to_radians().sin_cos();
+                let (s, c) = (p.pitch + (2.34 - 4. * u).to_radians()).sin_cos();
                 p.sun = horizontal * c + up * s;
             } else {
-                p = preset(WGS84, 6);
+                p = preset(body, 6);
                 p.site.h = 200_000. + 600_000. * u;
-                p.pitch = -(R / (R + p.site.h)).acos();
+                let r = body
+                    .environment
+                    .atmosphere
+                    .map_or(body.shape.a, |atm| atm.radius * 1000.);
+                p.pitch = -(r / (r + p.site.h)).acos();
                 p.yaw = (u - 0.5) * 1.4;
             }
-            samples.push((t, p));
+            samples.push((t, p, body));
         }
         Ok(Self(samples))
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    fn parse(text: &str, catalog: &Catalog) -> Result<Self, String> {
         let mut lines = text.lines();
-        let legacy = match lines.next() {
-            Some(LEGACY) => true,
-            Some(HEADER) => false,
+        let (legacy, tagged) = match lines.next() {
+            Some(LEGACY) => (true, false),
+            Some(PHOTO_HEADER) => (false, false),
+            Some(HEADER) => (false, true),
             _ => return Err("incorrect replay header".into()),
         };
         let mut samples = vec![];
         let mut last = -1.;
         for (i, line) in lines.enumerate() {
             let invalid = || format!("bad sample at line {}", i + 2);
+            let (line, body) = if tagged {
+                let (line, version) = line.rsplit_once(',').ok_or_else(invalid)?;
+                let (line, name) = line.rsplit_once(',').ok_or_else(invalid)?;
+                let body = if name == CHECK.name() {
+                    CHECK
+                } else {
+                    catalog.get(name)?
+                };
+                if version.parse::<u32>().map_err(|_| invalid())? != body.layer.version {
+                    return Err(format!(
+                        "dataset version mismatch for {name} at line {}",
+                        i + 2
+                    ));
+                }
+                (line, body)
+            } else {
+                (line, catalog.get(EARTH.name())?)
+            };
             let v: Vec<f64> = line
                 .split(',')
                 .map(str::parse)
@@ -226,7 +129,7 @@ impl Track {
                 || (i == 0 && t != 0.)
                 || lat.abs() > FRAC_PI_2
                 || pitch.abs() > FRAC_PI_2
-                || !(1.7..=800000.).contains(&h)
+                || !(body.min_height + EYE_HEIGHT..=body.ceiling()).contains(&h)
                 || (sun.length() - 1.).abs() > 1e-6
             {
                 return Err(invalid());
@@ -240,6 +143,7 @@ impl Track {
                     pitch,
                     sun,
                 },
+                body,
             ));
             last = t;
         }
@@ -251,33 +155,57 @@ impl Track {
     pub fn duration(&self) -> f64 {
         self.0.last().unwrap().0
     }
-    fn sample(&self, t: f64) -> Pose {
-        let j = self.0.partition_point(|&(time, _)| time <= t);
+    pub fn body(&self, t: f64) -> BodyDefinition {
+        self.0[self.0.partition_point(|x| x.0 <= t).saturating_sub(1)].2
+    }
+    pub(crate) fn sample(&self, t: f64) -> Pose {
+        let j = self.0.partition_point(|x| x.0 <= t);
         if j == 0 {
             return self.0[0].1;
         }
-        let (start, a) = self.0[j - 1];
+        let (start, a, body) = self.0[j - 1];
         if t == start {
             return a;
         }
-        let Some(&(end, b)) = self.0.get(j) else {
+        let Some(&(end, b, next)) = self.0.get(j) else {
             return a;
         };
+        if next != body {
+            return a;
+        }
         let u = (t - start) / (end - start);
         let lerp = |a: f64, b: f64| a + (b - a) * u;
         let angle = |a: f64, b: f64| a + u * (b - a).sin().atan2((b - a).cos());
+        let (site, yaw) = if a.site.lat.abs() > 80_f64.to_radians()
+            && a.site.lat * b.site.lat > 0.
+            && b.site.lat.abs() > 80_f64.to_radians()
+        {
+            // Longitude and yaw are individually singular at a pole.
+            // Interpolate both headings in the same transported basis.
+            let site = a.site.along_arc(b.site, u);
+            let mut left = a;
+            let mut right = b;
+            left.move_to(site);
+            right.move_to(site);
+            (site, angle(left.yaw, right.yaw))
+        } else {
+            (
+                Site {
+                    lat: lerp(a.site.lat, b.site.lat),
+                    lon: angle(a.site.lon, b.site.lon),
+                    h: lerp(a.site.h, b.site.h),
+                },
+                angle(a.yaw, b.yaw),
+            )
+        };
         Pose {
-            site: Site {
-                lat: lerp(a.site.lat, b.site.lat),
-                lon: angle(a.site.lon, b.site.lon),
-                h: lerp(a.site.h, b.site.h),
-            },
+            site,
             photo: Photo {
                 ev: lerp(a.photo.ev, b.photo.ev),
                 hfov: lerp(a.photo.hfov, b.photo.hfov),
                 clear: a.photo.clear,
             },
-            yaw: angle(a.yaw, b.yaw),
+            yaw,
             pitch: lerp(a.pitch, b.pitch),
             sun: a.sun.lerp(b.sun, u).try_normalize().unwrap_or(a.sun),
         }
@@ -287,7 +215,8 @@ impl Track {
 #[derive(Resource)]
 pub struct Flight {
     pub pose: Pose,
-    pub earth: Earth,
+    pub body: BodyDefinition,
+    detail: Option<std::path::PathBuf>,
     pub time: f64,
     pub playing: bool,
     pub track: Option<Track>,
@@ -295,8 +224,87 @@ pub struct Flight {
     pub speed: f64,
     pub ground: f64,
     pub land: bool,
+    pub target: Option<Target>,
 }
 impl Flight {
+    pub fn switch(&mut self, body: BodyDefinition) {
+        self.target = None;
+        self.body = body;
+        self.track = None;
+        self.walk_sun = None;
+        self.playing = true;
+        self.time = 0.;
+        self.pose = route(0., body);
+        self.land = true;
+        self.ground = 0.;
+    }
+
+    pub fn level_view(&mut self) {
+        self.playing = false;
+        self.target = None;
+        self.pose.pitch = 0.;
+    }
+
+    pub fn globe(&mut self) {
+        self.pose.photo.hfov = HFOV;
+        self.pose.yaw = 0.;
+        self.pose.sun = self.pose.site.enu()[2];
+        let height = (self.body == EARTH).then_some(36e6);
+        self.overview(height);
+    }
+
+    pub fn overview(&mut self, height: Option<f64>) {
+        self.playing = false;
+        self.target = None;
+        self.land = false;
+        self.pose.pitch = -FRAC_PI_2;
+        self.pose.site.h = height.unwrap_or_else(|| {
+            self.body
+                .overview_height(self.pose.photo.hfov, WIDTH as f64 / HEIGHT as f64)
+        });
+    }
+
+    pub fn lock(&mut self, site: Site, descend: bool) {
+        self.playing = false;
+        self.land = false;
+        self.target = Some(Target::new(
+            self.body,
+            self.pose,
+            site,
+            self.ground,
+            descend,
+        ));
+    }
+
+    pub fn jump(&mut self, site: Site) {
+        self.pose.move_to(Site {
+            h: 400_000.,
+            ..site
+        });
+        self.pose.pitch = -FRAC_PI_2;
+        self.lock(site, true);
+    }
+
+    pub fn zoom(&mut self, steps: f64) {
+        self.playing = false;
+        self.land = false;
+        let factor = (-steps * 0.22).exp();
+        if let Some(target) = &mut self.target {
+            target.zoom(factor);
+        } else {
+            let agl = (self.pose.site.h - self.ground).max(EYE_HEIGHT);
+            self.pose.site.h =
+                (self.ground + (agl * factor).max(EYE_HEIGHT)).min(self.body.ceiling());
+        }
+    }
+
+    pub fn drag(&mut self, from: DVec2, to: DVec2) {
+        self.playing = false;
+        self.target = None;
+        let agl = (self.pose.site.h - self.ground).max(EYE_HEIGHT);
+        drag(&mut self.pose, self.body.shape, from, to, agl);
+    }
+
     pub fn duration(&self) -> f64 {
         if self.walk_sun.is_some() {
             WALK_END
@@ -316,40 +324,49 @@ pub struct Input {
 }
 
 fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Surface>) {
-    let mut follow = flight.land || flight.pose.site.h - flight.ground <= 1.70001;
+    let mut follow = flight.land || flight.pose.site.h - flight.ground <= EYE_HEIGHT + 1e-5;
     flight.land = false;
     let mut on_route = false;
     let mut p = flight.pose;
-    if input.movement != DVec3::ZERO || input.turn != 0. || input.tilt != 0. || input.solar != 0. {
+    let manual = input.movement != DVec3::ZERO || input.turn != 0. || input.tilt != 0.;
+    if manual || flight.playing {
+        flight.target = None;
+    }
+    let body = flight.body;
+    let dt = input.dt.min(0.1);
+    if input.solar != 0. {
         flight.playing = false;
-        let dt = input.dt.min(0.1);
+        p.sun = bevy_math::DQuat::from_rotation_z(dt * input.solar) * p.sun;
+    }
+    let previous_ground = flight.ground;
+    if let Some(target) = &mut flight.target {
+        target.step(&mut p, dt, previous_ground, body);
+        follow = false;
+    } else if manual {
+        flight.playing = false;
+
         p.yaw += input.turn * dt;
         p.pitch = (p.pitch + input.tilt * dt).clamp(-FRAC_PI_2, FRAC_PI_2);
         let [e, n, _] = p.site.enu();
         let (s, c) = p.yaw.sin_cos();
         let dir = input.movement;
         let agl = if follow {
-            1.7
+            EYE_HEIGHT
         } else {
             p.site.h - flight.ground
         };
-        let step = flight.speed * (2. + agl.max(0.) * 0.35).min(50000.) * dt;
+        let step = flight.speed * (2. + agl.max(0.) * 0.35) * dt;
         if dir.x != 0. || dir.y != 0. {
-            let xyz = p.site.ecef(flight.earth)
+            let xyz = p.site.ecef(flight.body.shape)
                 + step * ((e * c - n * s) * dir.x + (n * c + e * s) * dir.y);
-            let site = flight.earth.site(xyz);
-            // Carry the horizontal heading through either pole, where the
-            // geographic north basis reverses in a single step.
-            let [east, north, up] = site.enu();
-            let transport = bevy_math::DQuat::from_rotation_arc(p.site.enu()[2], up);
-            let heading = transport * (n * c + e * s);
-            p.yaw = heading.dot(east).atan2(heading.dot(north));
-            p.site.lat = site.lat;
-            p.site.lon = site.lon;
+            let site = flight.body.shape.site(xyz);
+            p.move_to(Site {
+                h: p.site.h,
+                ..site
+            });
         }
         follow &= dir.z <= 0.;
-        p.site.h = (p.site.h + step * dir.z).clamp(1.7, 800000.);
-        p.sun = bevy_math::DQuat::from_rotation_z(dt * input.solar) * p.sun;
+        p.site.h = (p.site.h + step * dir.z).clamp(body.min_height + EYE_HEIGHT, body.ceiling());
     } else if flight.playing {
         follow = false;
         on_route = flight.track.is_none() && flight.walk_sun.is_none();
@@ -359,8 +376,11 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
             p = rim_walk(flight.time, sun);
             follow = true;
         } else {
+            if let Some(track) = &flight.track {
+                flight.body = track.body(flight.time);
+            }
             p = flight.track.as_ref().map_or_else(
-                || route(flight.time, flight.earth),
+                || route(flight.time, flight.body),
                 |track| track.sample(flight.time),
             );
         }
@@ -369,34 +389,61 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
         }
         flight.playing = flight.time < end;
     }
-    if flight.earth == WGS84 {
+    if flight.body != surface.body {
+        let mut next = Surface::new(flight.body, flight.detail.as_deref());
+        if flight.track.is_some() && !crate::earth::options().interactive {
+            next.settle(p);
+        }
+        *surface = next;
+    }
+    if !flight.body.analytic() {
+        surface.target = flight.target.as_ref().map(|t| t.site);
         surface.update(p);
         flight.ground = surface.ground;
         let hint = p.site.h;
         if on_route {
             place(&mut p, flight.ground, flight.time)
         }
-        if follow {
-            p.site.h = flight.ground + 1.7
-        }
-        p.site.h = p.site.h.max(flight.ground + 1.7);
+        let floor = flight.ground + EYE_HEIGHT;
+        p.site.h = if follow {
+            floor
+        } else if let Some(target) = &flight.target {
+            target.height(flight.ground, body.ceiling())
+        } else {
+            p.site.h.max(floor)
+        };
         if p.site.h != hint {
             surface.reproject(p)
         }
+    } else {
+        flight.ground = 0.;
     }
     flight.pose = p;
 }
 
-pub fn simulation(earth: Earth, track: Option<Track>, detail: Option<&std::path::Path>) -> App {
+pub fn simulation(
+    body: BodyDefinition,
+    track: Option<Track>,
+    detail: Option<&std::path::Path>,
+) -> App {
     let mut app = App::new();
-    let mut surface = Surface::new(detail);
-    if earth == WGS84 {
-        surface.settle(track.as_ref().map_or_else(|| demo(0.), |t| t.sample(0.)));
+    let mut surface = Surface::new(body, detail);
+    let settings = crate::earth::options();
+    if !body.analytic() {
+        let pose = track
+            .as_ref()
+            .map_or_else(|| route(0., body), |t| t.sample(0.));
+        if settings.warm_start {
+            surface.settle_for(pose, std::time::Duration::from_millis(120));
+        } else if !settings.interactive {
+            surface.settle(pose);
+        }
     }
     app.insert_non_send_resource(surface);
     app.insert_resource(Flight {
-        pose: route(0., earth),
-        earth,
+        pose: route(0., body),
+        body,
+        detail: detail.map(ToOwned::to_owned),
         time: 0.,
         playing: true,
         track,
@@ -404,6 +451,7 @@ pub fn simulation(earth: Earth, track: Option<Track>, detail: Option<&std::path:
         speed: 1.,
         ground: 0.,
         land: false,
+        target: None,
     })
     .init_resource::<Input>()
     .add_systems(Update, fly);
@@ -414,6 +462,11 @@ pub fn simulation(earth: Earth, track: Option<Track>, detail: Option<&std::path:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "earth-data")]
+    fn parse(s: &str) -> Result<Track, String> {
+        Track::parse(s, &Catalog::default())
+    }
+    #[cfg(feature = "earth-data")]
     #[test]
     fn recording_round_trip_and_dateline() {
         let mut data = Vec::new();
@@ -422,21 +475,22 @@ mod tests {
         a.site.lon = 179_f64.to_radians();
         let mut b = demo(75.);
         b.site.lon = -a.site.lon;
-        write_sample(&mut data, 0., a).unwrap();
-        write_sample(&mut data, 2., b).unwrap();
+        write_sample(&mut data, 0., a, EARTH).unwrap();
+        write_sample(&mut data, 2., b, EARTH).unwrap();
         let csv = String::from_utf8(data).unwrap();
-        let track = Track::parse(&csv).unwrap();
+        let track = parse(&csv).unwrap();
         assert_eq!(track.sample(0.).site.ecef(WGS84), a.site.ecef(WGS84));
         assert_eq!(track.sample(0.).sun, a.sun);
         assert!((track.sample(1.).site.lon.abs().to_degrees() - 180.).abs() < 1e-9);
         assert_eq!(track.sample(2.).site.ecef(WGS84), b.site.ecef(WGS84));
-        assert!(Track::parse(&csv.replace("\n2,", "\n0,")).is_err());
-        assert!(Track::parse(&csv.replace("400000", "NaN")).is_err());
+        assert!(parse(&csv.replace("\n2,", "\n0,")).is_err());
+        assert!(parse(&csv.replace("400000", "NaN")).is_err());
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn manual_takeover_stops_clock_and_respects_surface() {
-        let mut app = simulation(WGS84, None, Some(&crate::surface::detail_path()));
+        let mut app = simulation(EARTH, None, Some(&crate::bodies::detail_path()));
         *app.world_mut().resource_mut::<Input>() = Input {
             dt: 0.1,
             movement: DVec3::new(1., 0., -1.),
@@ -452,9 +506,10 @@ mod tests {
         assert!(f.pose.yaw > demo(0.).yaw);
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn cross_date_line_and_poles_without_reversing() {
-        let mut app = simulation(WGS84, None, None);
+        let mut app = simulation(EARTH, None, None);
         for (lat, lon, yaw) in [
             (89.999999_f64, 0_f64, 0_f64),
             (-89.999999, 0., 180.),
@@ -488,11 +543,12 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn replay_below_terrain_is_lifted_to_the_rendered_surface() {
         let mut p = demo(0.);
         p.site.h = 1.7;
-        let app = simulation(WGS84, Some(Track(vec![(0., p)])), None);
+        let app = simulation(EARTH, Some(Track(vec![(0., p, EARTH)])), None);
         let f = app.world().resource::<Flight>();
         assert!(f.ground > 1000.);
         assert_eq!(f.pose.site.h, f.ground + 1.7);
@@ -500,22 +556,22 @@ mod tests {
 
     #[test]
     fn review_views() {
-        let g1 = preset(WGS84, 1);
+        let g1 = preset(EARTH, 1);
         assert!((g1.site.h - SUMMIT - 1.7).abs() < 1e-6);
-        let nadir = preset(WGS84, 4);
+        let nadir = preset(EARTH, 4);
         assert_eq!(nadir.site.h, 400000.);
         assert!(nadir.camera()[2].dot(nadir.site.enu()[2]) < -0.999999);
         assert_eq!(g1.sun, nadir.sun);
-        let dusk = preset(WGS84, 5);
+        let dusk = preset(EARTH, 5);
         assert_eq!(dusk.site.h, 400000.);
         assert!(dusk.sun.dot(dusk.site.enu()[2]) < 0.);
-        assert_eq!(route(0., SPHERE).site.h, 1.7);
+        assert_eq!(route(0., CHECK).site.h, 1.7);
     }
 
     #[test]
     fn ground_presets_and_rim_crossing() {
-        let g1 = preset(WGS84, 1);
-        let g2 = preset(WGS84, 7);
+        let g1 = preset(EARTH, 1);
+        let g2 = preset(EARTH, 7);
         let crossing = rim_walk(68. / 196. * WALK_END, g2.sun);
         for p in [g2, crossing] {
             assert!(p.site.ecef(WGS84).distance(g1.site.ecef(WGS84)) < 1e-6);
@@ -527,10 +583,11 @@ mod tests {
         assert!(g1.sun.dot(g1.site.enu()[2]) > 0.8);
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn low_sun_walk_holds_agl_and_allows_takeover() {
-        let mut app = simulation(WGS84, None, Some(&crate::surface::detail_path()));
-        let sun = preset(WGS84, 7).sun;
+        let mut app = simulation(EARTH, None, Some(&crate::bodies::detail_path()));
+        let sun = preset(EARTH, 7).sun;
         app.world_mut().resource_mut::<Flight>().walk_sun = Some(sun);
         app.world_mut().resource_mut::<Input>().dt = 0.25;
         for i in 1..=560 {
@@ -552,6 +609,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn photo_settings_and_legacy_replays() {
         let a = demo(0.);
@@ -563,10 +621,10 @@ mod tests {
         };
         let mut data = Vec::new();
         writeln!(data, "{HEADER}").unwrap();
-        write_sample(&mut data, 0., a).unwrap();
-        write_sample(&mut data, 1., b).unwrap();
+        write_sample(&mut data, 0., a, EARTH).unwrap();
+        write_sample(&mut data, 1., b, EARTH).unwrap();
         let csv = String::from_utf8(data).unwrap();
-        let track = Track::parse(&csv).unwrap();
+        let track = parse(&csv).unwrap();
         assert_eq!(
             track.sample(0.5).photo,
             Photo {
@@ -577,31 +635,29 @@ mod tests {
         );
         assert_eq!(track.sample(1.).photo, b.photo);
         for bad in [",5,90,1", ",-2,10,1", ",-2,90,2"] {
-            assert!(Track::parse(&csv.replace(",-2,90,1", bad)).is_err());
+            assert!(parse(&csv.replace(",-2,90,1", bad)).is_err());
         }
         let legacy = csv
             .lines()
             .map(|l| l.split(',').take(9).collect::<Vec<_>>().join(","))
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(
-            Track::parse(&legacy).unwrap().sample(1.).photo,
-            Photo::default()
-        );
+        assert_eq!(parse(&legacy).unwrap().sample(1.).photo, Photo::default());
     }
 
     #[test]
     fn horizon_tours() {
-        let sunset = Track::tour("sunset").unwrap();
-        assert!(sunset.sample(6.).sun.distance(preset(WGS84, 5).sun) < 1e-9);
-        let scan = Track::tour("scan").unwrap();
+        let sunset = Track::tour("sunset", EARTH).unwrap();
+        assert!(sunset.sample(6.).sun.distance(preset(EARTH, 5).sun) < 1e-9);
+        let scan = Track::tour("scan", EARTH).unwrap();
         assert_eq!(scan.sample(0.).site.h, 200000.);
         assert_eq!(scan.sample(scan.duration()).site.h, 800000.);
-        for (t, p) in scan.0 {
+        for (t, p, _) in scan.0 {
             assert!((p.pitch.cos() * (R + p.site.h) - R).abs() < 1e-6, "{t}");
         }
     }
 
+    #[cfg(feature = "earth-data")]
     #[test]
     fn timeline() {
         for (t, h) in [
@@ -615,7 +671,7 @@ mod tests {
         ] {
             assert_eq!(demo(t).site.h, h);
         }
-        let mut app = simulation(WGS84, None, Some(&crate::surface::detail_path()));
+        let mut app = simulation(EARTH, None, Some(&crate::bodies::detail_path()));
         let start = app.world().resource::<Flight>().pose;
         for _ in 0..3 {
             let mut f = app.world_mut().resource_mut::<Flight>();
@@ -649,4 +705,135 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "earth-data")]
+    #[test]
+    fn replay_versions_and_hard_body_cuts() {
+        let mut csv = Vec::new();
+        writeln!(csv, "{HEADER}").unwrap();
+        let mut dry = route(0., DRY);
+        dry.site = landing(DRY);
+        dry.site.h = -1448.3;
+        write_sample(&mut csv, 0., demo(55.), EARTH).unwrap();
+        write_sample(&mut csv, 1., dry, DRY).unwrap();
+        write_sample(&mut csv, 2., demo(55.), EARTH).unwrap();
+        let text = String::from_utf8(csv).unwrap();
+        assert!(parse(&text.replace("dry-test,1", "dry-test,2")).is_err());
+        assert!(parse(&text.replace("dry-test", "missing")).is_err());
+        let track = parse(&text).unwrap();
+        assert_eq!(track.sample(0.9), demo(55.));
+        assert_eq!(track.sample(1.9), dry);
+        let mut app = simulation(EARTH, Some(track), None);
+        app.world_mut().resource_mut::<Input>().dt = 1.;
+        app.update();
+        let f = app.world().resource::<Flight>();
+        assert_eq!(f.body, DRY);
+        assert!((f.pose.site.h + 1448.3).abs() < 0.001);
+        app.update();
+        assert_eq!(app.world().resource::<Flight>().body, EARTH);
+        let old = format!("{PHOTO_HEADER}\n0,0,0,2,0,0,1,0,0,0,60,0");
+        assert_eq!(parse(&old).unwrap().body(0.), EARTH);
+    }
+
+    #[test]
+    fn dry_flight_and_manual_descent_keep_signed_ground() {
+        let mut app = simulation(DRY, None, None);
+        let initial = app.world().resource::<Flight>().pose;
+        assert!(initial.site.h < -1400.);
+        for i in 1..=1200 {
+            app.world_mut().resource_mut::<Input>().dt = 0.1;
+            app.update();
+            let f = app.world().resource::<Flight>();
+            assert!(f.pose.site.h - f.ground >= 1.7 - 1e-6);
+            if i == 600 {
+                assert_eq!(f.pose.site.h, 400000.);
+            }
+        }
+        let end = app.world().resource::<Flight>().pose;
+        assert!(
+            end.site
+                .ecef(DRY.shape)
+                .distance(initial.site.ecef(DRY.shape))
+                < 0.1
+        );
+        for dir in [1., -1.] {
+            app.world_mut().resource_mut::<Input>().movement = DVec3::Z * dir;
+            app.update();
+            let f = app.world().resource::<Flight>();
+            assert!(f.pose.site.h < 0.);
+            if dir > 0. {
+                assert!(f.pose.site.h > initial.site.h)
+            } else {
+                assert!((f.pose.site.h - f.ground - 1.7).abs() < 1e-6)
+            }
+        }
+    }
+
+    #[test]
+    fn matched_track_closes_on_same_view() {
+        for t in [0., 4., 8., 12., 16., 20., 24., 28., COMPARE_END] {
+            let (a, h) = compare(t, EARTH);
+            let (b, k) = compare(t, DRY);
+            assert_eq!((a.yaw, a.pitch, h), (b.yaw, b.pitch, k));
+            assert!((1.7..=400000.).contains(&h));
+        }
+        for body in [DRY, EARTH] {
+            assert_eq!(compare(0., body), compare(COMPARE_END, body));
+        }
+    }
+}
+
+#[test]
+fn replay_polar_arc_and_ceiling() {
+    let mut a = route(0., DRY);
+    a.site = Site {
+        lat: 89.9_f64.to_radians(),
+        lon: 0.,
+        h: 50e6,
+    };
+    a.yaw = 0.;
+    a.pitch = -FRAC_PI_2;
+    let mut b = a;
+    b.site.lon = std::f64::consts::PI;
+    b.yaw = std::f64::consts::PI;
+    let mut csv = Vec::new();
+    writeln!(csv, "{HEADER}").unwrap();
+    write_sample(&mut csv, 0., a, DRY).unwrap();
+    write_sample(&mut csv, 1., b, DRY).unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    let track = Track::parse(&csv, &Catalog::default()).unwrap();
+    assert!(Track::parse(&csv.replace("50000000", "50000001"), &Catalog::default()).is_err());
+    assert!((track.sample(0.5).site.lat - FRAC_PI_2).abs() < 1e-8);
+    for i in 0..100 {
+        let p = track.sample(i as f64 / 100.);
+        assert_eq!(p.site.h, 50e6);
+        assert!(p.camera()[1].dot(a.camera()[1]) > 0.999);
+    }
+}
+
+#[cfg(all(test, feature = "earth-data"))]
+#[test]
+fn manual_and_recorded_globe_limits() {
+    let mut app = simulation(EARTH, None, None);
+    app.world_mut().resource_mut::<Flight>().globe();
+    *app.world_mut().resource_mut::<Input>() = Input {
+        movement: DVec3::Z,
+        dt: 0.1,
+        ..Default::default()
+    };
+    let mut csv = Vec::new();
+    writeln!(csv, "{HEADER}").unwrap();
+    for i in 0..20 {
+        let f = app.world().resource::<Flight>();
+        write_sample(&mut csv, i as f64 / 10., f.pose, EARTH).unwrap();
+        app.update();
+    }
+    let replay = Track::parse(&String::from_utf8(csv).unwrap(), &Catalog::default()).unwrap();
+    assert_eq!(replay.sample(0.).site.h, 36e6);
+    assert_eq!(replay.sample(1.9).site.h, 50e6);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    f.zoom(2.);
+    assert!(f.pose.site.h < 50e6);
+    f.zoom(-10.);
+    assert_eq!(f.pose.site.h, 50e6);
 }

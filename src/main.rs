@@ -1,38 +1,65 @@
+mod aps3;
+mod aps4;
 mod atmosphere;
 mod bench;
+mod bodies;
+mod cache;
 mod capture;
+mod earth;
 mod flight;
 mod geo;
+mod navigation;
+mod planet;
+mod relief;
 mod render;
+mod review;
 mod rocks;
+mod routes;
+mod stream;
 mod surface;
 mod terrain;
 mod tiles;
 mod verify;
+mod verify_disc;
 mod viewer;
 
 const USAGE: &str =
-    "apsinaut [--sphere] [--no-detail] [--grid] [--record FILE] [--replay FILE] [--once]
+    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
+[--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
-apsinaut --verify
+apsinaut --review views|bench|movie|errors|ablate|reference
+apsinaut --verify | --verify-switches | --verify-stream
 apsinaut --tour sunset|scan [--once]
-apsinaut --frames flight|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
+apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
 
-WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
-comma/period exposure, Z/X field of view, C clear sky, 0 reset photo settings
+9 sunlit globe, H fit globe, drag rotate, scroll/pinch zoom, double-click to land
+right-click lock, L toggle center lock, U unlock, V level view, J enter latitude,longitude, F light this side
+Tab next body, WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
+comma/period exposure, Z/X field of view, C clear sky, I toggle regional imagery, 0 reset photo settings
 1-8 presets (7 low sun, 8 coast), T rim walk, Space pause/resume, R restart, G grid, B clear, P capture, Esc quit";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let mut earth = geo::WGS84;
+    let mut catalog = bodies::Catalog::default();
+    let mut selected = None;
+    let mut sphere = false;
+    let mut start = None;
+    let mut tour = None;
+    let mut replay = None;
     let mut record = None;
-    let mut track = None;
+
+    let mut options = earth::Options::default();
+    let mut offline = false;
     let mut once = false;
     let mut grid = false;
     let mut detail = true;
+    let mut imagery = true;
     let mut bench_mode = None;
+    let mut switches = false;
+    let mut streaming = false;
     let mut verify_mode = false;
     let mut frames = None;
+    let mut review = None;
     // Finder may launch the .app with / as its working directory.
     if std::env::current_dir()? == std::path::Path::new("/") {
         let home = std::env::var_os("HOME").ok_or("missing HOME")?;
@@ -50,13 +77,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => return Err(USAGE.into()),
                 });
             }
-            "--tour" => track = Some(flight::Track::tour(&args.next().ok_or(USAGE)?)?),
+            "--globe" if start.is_none() => start = Some(viewer::Start::Globe),
+            "--goto" if start.is_none() => {
+                let site = navigation::coordinates(&args.next().ok_or(USAGE)?)
+                    .ok_or("expected latitude,longitude in degrees")?;
+                start = Some(viewer::Start::Jump(site));
+            }
+            "--body" => selected = Some(args.next().ok_or(USAGE)?),
+            "--bodies" => catalog.extend(&std::fs::read_to_string(args.next().ok_or(USAGE)?)?)?,
+            "--offline" => offline = true,
+            "--remote" => {
+                let url = args.next().ok_or(USAGE)?;
+                if !matches!(reqwest::Url::parse(&url)?.scheme(), "http" | "https") {
+                    return Err(USAGE.into());
+                }
+                options.remote = Some(url)
+            }
+            "--cache" => options.cache = args.next().ok_or(USAGE)?.into(),
+            "--cache-mib" => {
+                let mib = args.next().ok_or(USAGE)?.parse::<u64>()?;
+                if mib > 10240 {
+                    return Err(USAGE.into());
+                }
+                options.limit = mib << 20;
+            }
+            "--assets" => options.assets = args.next().ok_or(USAGE)?.into(),
+            "--aps3" => options.legacy = true,
+            "--stream-stats" => options.stats = true,
+            "--tour" => tour = Some(args.next().ok_or(USAGE)?),
+            "--review" => review = Some(args.next().ok_or(USAGE)?),
             "--frames" => frames = Some(args.next().ok_or(USAGE)?),
+            "--verify-switches" => switches = true,
             "--verify" => verify_mode = true,
+            "--verify-stream" => streaming = true,
             "--no-detail" => detail = false,
-            "--sphere" => earth = geo::SPHERE,
+            "--no-imagery" => imagery = false,
+            "--sphere" => sphere = true,
             "--record" => record = Some(args.next().ok_or(USAGE)?),
-            "--replay" => track = Some(flight::Track::load(&args.next().ok_or(USAGE)?)?),
+            "--replay" => replay = Some(args.next().ok_or(USAGE)?),
             "--once" => once = true,
             "--grid" => grid = true,
             "--help" | "-h" => {
@@ -66,27 +124,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(USAGE.into()),
         }
     }
-    if frames.is_some()
-        && (verify_mode
-            || bench_mode.is_some()
-            || track.is_some()
-            || record.is_some()
-            || earth != geo::WGS84
-            || grid
-            || once)
+    if sphere && selected.is_some() || tour.is_some() && replay.is_some() {
+        return Err(USAGE.into());
+    }
+    let mut body = if sphere {
+        bodies::CHECK
+    } else {
+        catalog.get(selected.as_deref().unwrap_or(catalog.default_body().name()))?
+    };
+    let track = if let Some(path) = replay {
+        let track = flight::Track::load(&path, &catalog)?;
+        if (selected.is_some() || sphere) && body != track.body(0.) {
+            return Err("replay starts on a different body".into());
+        }
+        body = track.body(0.);
+        Some(track)
+    } else {
+        tour.map(|name| flight::Track::tour(&name, body))
+            .transpose()?
+    };
+    let outputs = [
+        review.is_some(),
+        frames.is_some(),
+        switches,
+        verify_mode,
+        streaming,
+        bench_mode.is_some(),
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
+    if start.is_some() && (track.is_some() || outputs != 0)
+        || outputs > 1
+        || (outputs > 0 && (track.is_some() || record.is_some() || grid || once))
+        || (sphere && frames.is_some())
+        || (switches && (sphere || selected.is_some() || !cfg!(feature = "earth-data")))
     {
         return Err(USAGE.into());
     }
     std::fs::create_dir_all("runs")?;
-    let detail = (detail && earth == geo::WGS84).then(surface::detail_path);
+    if offline {
+        options.remote = None
+    }
+    options.interactive = outputs == 0;
+    // For a local ground route, spend a bounded startup budget on the
+    // first contact mesh. A globe, jump or remote view starts on roots.
+    options.warm_start = options.interactive && start.is_none() && options.remote.is_none();
+    stream::STATS.store(options.stats, std::sync::atomic::Ordering::Relaxed);
+    let detail = detail.then(|| options.assets.join("detail.tiles"));
+    earth::OPTIONS.set(options).ok().expect("launch options");
+    if let Some(path) = &detail
+        && imagery
+    {
+        earth::REGION
+            .set(path.with_file_name("hawaii.aps"))
+            .unwrap();
+    }
+    if let Some(name) = review {
+        if body != bodies::EARTH {
+            return Err(USAGE.into());
+        }
+        return review::run(&name, detail.as_deref());
+    }
     if let Some(name) = frames {
-        return capture::run(&name, detail.as_deref());
+        return capture::run(body, &name, detail.as_deref());
+    }
+    if switches {
+        return verify::switches(detail.as_deref());
+    }
+    if streaming {
+        if body != bodies::EARTH {
+            return Err(USAGE.into());
+        }
+        return Ok(verify::streaming(detail.as_deref())?);
     }
     if verify_mode {
-        return verify::run(detail.as_deref());
+        return verify::run(body, detail.as_deref());
     }
     if let Some(name) = bench_mode {
-        return Ok(bench::run(name, detail.as_deref())?);
+        return Ok(bench::run(body, name, detail.as_deref())?);
     }
-    viewer::run(earth, track, record, once, grid, detail.as_deref())
+    viewer::run(
+        catalog,
+        body,
+        start.unwrap_or(viewer::Start::Route(track)),
+        record,
+        once,
+        grid,
+        detail.as_deref(),
+    )
 }

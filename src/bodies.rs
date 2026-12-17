@@ -1,0 +1,242 @@
+//! Application catalog and survey coordinates. All angles are east-positive radians.
+use crate::{atmosphere::Atmosphere, geo::*, planet::*};
+use std::path::{Path, PathBuf};
+
+pub const R: f64 = 6_371_000.;
+
+pub const WGS84: Ellipsoid = Ellipsoid {
+    a: 6_378_137.,
+    b: 6_378_137. * (1. - 1. / 298.257223563),
+};
+pub const SPHERE: Ellipsoid = Ellipsoid { a: R, b: R };
+
+pub const ORIGIN: Site = Site {
+    lat: 19.403315589686887_f64.to_radians(),
+    lon: (-155.29243806030556_f64).to_radians(),
+    h: 0.,
+};
+pub fn detail_path() -> PathBuf {
+    let local = std::env::current_exe()
+        .unwrap()
+        .with_file_name("assets/detail.tiles");
+    let macos = local.parent().unwrap().parent().unwrap();
+    if macos.ends_with("Contents/MacOS") {
+        macos
+            .parent()
+            .unwrap()
+            .join("Resources/assets/detail.tiles")
+    } else if local.exists() || local.with_file_name("earth.aps4").exists() {
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/detail.tiles")
+    }
+}
+
+impl Site {
+    pub fn summit(h: f64) -> Self {
+        Self {
+            lat: 19.42_f64.to_radians(),
+            lon: (-155.28_f64).to_radians(),
+            h,
+        }
+    }
+}
+impl Pose {
+    pub fn new(h: f64, pitch_deg: f64) -> Self {
+        let site = Site::summit(h);
+        let [east, north, up] = site.enu();
+        Self {
+            site,
+            photo: Photo::default(),
+            yaw: 0.,
+            pitch: pitch_deg.to_radians(),
+            sun: (north + 0.23 * east + 0.085 * up).normalize(),
+        }
+    }
+}
+
+pub const EARTH: BodyDefinition = BodyDefinition {
+    layer: ElevationLayer {
+        body: BodyId::new("earth"),
+        dataset: Dataset::Survey,
+        version: 20261218,
+    },
+    shape: WGS84,
+    material: Material::Mapped { origin: ORIGIN },
+    environment: Environment {
+        atmosphere: Some(Atmosphere::standard(6371., 100.)),
+        clouds_km: Some([2., 4.]),
+        water_m: Some(0.),
+    },
+    min_height: 0.,
+};
+pub const CHECK: BodyDefinition = BodyDefinition {
+    layer: ElevationLayer {
+        body: BodyId::new("sphere"),
+        dataset: Dataset::Analytic,
+        version: 1,
+    },
+    shape: SPHERE,
+    material: Material::Calibration,
+    environment: Environment {
+        clouds_km: None,
+        water_m: None,
+        ..EARTH.environment
+    },
+    ..EARTH
+};
+pub const DRY: BodyDefinition = BodyDefinition {
+    layer: ElevationLayer {
+        body: BodyId::new("dry-test"),
+        dataset: Dataset::Relief { seed: 81723 },
+        version: 1,
+    },
+    shape: Ellipsoid {
+        a: 1_000_000.,
+        b: 1_000_000.,
+    },
+    material: Material::Regolith,
+    environment: Environment {
+        atmosphere: None,
+        clouds_km: None,
+        water_m: None,
+    },
+    min_height: -4000.,
+};
+
+#[derive(Clone)]
+pub struct Catalog(Vec<BodyDefinition>);
+impl Default for Catalog {
+    fn default() -> Self {
+        Self(vec![
+            #[cfg(feature = "earth-data")]
+            EARTH,
+            DRY,
+        ])
+    }
+}
+impl Catalog {
+    pub fn default_body(&self) -> BodyDefinition {
+        self.0[0]
+    }
+    pub fn get(&self, name: &str) -> Result<BodyDefinition, String> {
+        self.0
+            .iter()
+            .find(|b| b.name() == name)
+            .copied()
+            .ok_or_else(|| format!("unknown body {name}"))
+    }
+    pub fn next(&self, current: BodyDefinition) -> BodyDefinition {
+        let i = self.0.iter().position(|b| *b == current);
+        self.0[i.map_or(0, |i| (i + 1) % self.0.len())]
+    }
+    // id,radius_m,seed,version,atmosphere_top_m. Replacing the built-in
+    // procedural configuration is allowed, duplicate file entries are not.
+    pub fn extend(&mut self, text: &str) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let invalid = || format!("invalid body on line {}", i + 1);
+            let fields: Vec<_> = line.split(',').map(str::trim).collect();
+            let [id, radius, seed, version, top] = fields.as_slice() else {
+                return Err(invalid());
+            };
+            let a = radius.parse::<f64>().map_err(|_| invalid())?;
+            let seed = seed.parse().map_err(|_| invalid())?;
+            let version = version.parse().map_err(|_| invalid())?;
+            let top = top.parse::<f64>().map_err(|_| invalid())?;
+            if id.is_empty()
+                || id.len() > 32
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                || *id == EARTH.name()
+                || *id == CHECK.name()
+                || !seen.insert(*id)
+                || !(100_000.0..=10_000_000.).contains(&a)
+                || version == 0
+                || !(0.0..=a).contains(&top)
+            {
+                return Err(invalid());
+            }
+            let mut body = DRY;
+            body.layer = ElevationLayer {
+                body: BodyId::new(id),
+                dataset: Dataset::Relief { seed },
+                version,
+            };
+            body.shape = Ellipsoid { a, b: a };
+            body.environment.atmosphere =
+                (top > 0.).then(|| Atmosphere::standard(a / 1000., top / 1000.));
+            if let Some(old) = self.0.iter_mut().find(|b| b.name() == *id) {
+                *old = body;
+            } else {
+                self.0.push(body)
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BodyDefinition {
+    pub fn source(self, path: Option<&Path>) -> std::sync::Arc<dyn crate::tiles::TileSource> {
+        match self.layer.dataset {
+            Dataset::Survey => {
+                let options = crate::earth::options();
+                if !options.legacy && path.is_none_or(|p| p == options.assets.join("detail.tiles"))
+                {
+                    match crate::aps4::Aps4::open(
+                        self.shape,
+                        self.layer.version,
+                        path.is_some(),
+                        options,
+                    ) {
+                        Ok(pack) => return std::sync::Arc::new(pack),
+                        Err(e) => eprintln!("APS4 root: {e}, using APS3"),
+                    }
+                }
+                std::sync::Arc::new(crate::aps3::Aps3::open(
+                    crate::earth::BASE,
+                    self.shape,
+                    path,
+                ))
+            }
+            Dataset::Relief { seed } => {
+                std::sync::Arc::new(crate::relief::Relief::new(self.shape, seed))
+            }
+            Dataset::Analytic => std::sync::Arc::new(crate::relief::Flat(self.shape)),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_keeps_shape_and_identity_independent() {
+        let mut catalog = Catalog::default();
+        catalog
+            .extend("twin,1000000,123,3,0\nsmall,540000,13,4,35000")
+            .unwrap();
+        let twin = catalog.get("twin").unwrap();
+        let small = catalog.get("small").unwrap();
+        assert_eq!(twin.shape, DRY.shape);
+        assert_ne!(twin.layer, DRY.layer);
+        assert_eq!(small.shape.a, 540000.);
+        let atm = small.environment.atmosphere.unwrap();
+        assert_eq!((atm.radius, atm.top), (540., 35.));
+        for invalid in [
+            "bad,0,12,1,0",
+            "bad,NaN,0,1,0",
+            "bad,1000000,12,0,0",
+            "bad,1000000,12,1,-1",
+            "earth,1000000,12,1,0",
+            "unknown unit,1km,12,1,1",
+        ] {
+            assert!(catalog.extend(invalid).is_err());
+        }
+    }
+}

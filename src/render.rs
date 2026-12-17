@@ -1,9 +1,5 @@
-use crate::{
-    atmosphere,
-    geo::*,
-    surface::{ORIGIN, Surface as Ground},
-    terrain::Mesh,
-};
+mod mapped;
+use crate::{atmosphere, geo::*, planet::*, surface::Surface as Ground, terrain::Mesh};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use wgpu::*;
@@ -19,11 +15,30 @@ const SIZE: Extent3d = Extent3d {
 #[derive(Clone, Copy, Default)]
 pub struct Mode {
     pub empty: bool,
+    pub probe: Probe,
     pub grid: bool,
+    pub base_image: bool,
     pub mask: bool,
     pub ground_probe: bool,
+    pub disc_probe: Option<bevy_math::DVec3>,
     pub coverage: bool,
     pub integrate_sun: bool,
+}
+
+/// Offline diagnostics only. Values are shared with the mapped shaders.
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+pub enum Probe {
+    #[default]
+    Off,
+    Opacity,
+    Reference,
+    SkipReconstruction,
+    LegacyJitter,
+    Bilinear,
+    NoDither,
+    Stratified,
+    ReferenceColor,
 }
 
 struct Pass {
@@ -101,12 +116,12 @@ pub struct Renderer {
     texture: Texture,
     view: TextureView,
     uniform: Buffer,
-    scene: Pass,
-    clouds: Pass,
-    layer: TextureView,
+    scene: std::cell::RefCell<Option<Scene>>,
+    sunlight: std::cell::RefCell<atmosphere::Lookup>,
     mesh: Mesh,
     display: Option<Display>,
     timer: Option<Timer>,
+    pub reference: bool,
 }
 
 fn buffer(device: &Device, size: u64, usage: BufferUsages) -> Buffer {
@@ -128,6 +143,129 @@ fn color(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
             store: StoreOp::Store,
         },
     })
+}
+
+struct Scene {
+    body: BodyDefinition,
+    surface: Pass,
+    clouds: Option<(Pass, TextureView)>,
+}
+
+impl Renderer {
+    fn texture_map(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        mip_level_count: u32,
+        data: &[u8],
+    ) -> TextureView {
+        self.device
+            .create_texture_with_data(
+                &self.queue,
+                &TextureDescriptor {
+                    label: None,
+                    size: Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    view_formats: &[],
+                    usage: TextureUsages::TEXTURE_BINDING,
+                },
+                util::TextureDataOrder::LayerMajor,
+                data,
+            )
+            .create_view(&Default::default())
+    }
+}
+
+impl Scene {
+    fn new(renderer: &Renderer, body: BodyDefinition) -> Self {
+        let Renderer {
+            device,
+            uniform,
+            mesh,
+            ..
+        } = renderer;
+        let compare = device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            compare: Some(CompareFunction::GreaterEqual),
+            ..Default::default()
+        });
+        let sampler = || {
+            device.create_sampler(&SamplerDescriptor {
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                mipmap_filter: FilterMode::Linear,
+                ..Default::default()
+            })
+        };
+
+        let mut shader =
+            concat!(include_str!("frame.wgsl"), include_str!("compose.wgsl")).to_owned();
+        let [low, high] = body.environment.clouds_km.unwrap_or([0., 0.]);
+        let layers = format!(
+            "const CLOUD_LOW: f32={low:?}; const CLOUD_HIGH: f32={high:?}; const CLOUD_MID: f32={:?};\n",
+            (low + high) * 0.5
+        );
+        shader.push_str(&layers);
+        let sun = body.environment.atmosphere.map(|atmosphere| {
+            shader.push_str(&atmosphere.shader());
+            renderer.texture_map(
+                atmosphere::WIDTH,
+                atmosphere::HEIGHT,
+                TextureFormat::Rgba8Unorm,
+                1,
+                renderer.sunlight.borrow_mut().get(atmosphere),
+            )
+        });
+        if !matches!(body.material, Material::Mapped { .. }) {
+            shader.push_str(include_str!("regolith.wgsl"));
+            let mut bindings = vec![
+                uniform.as_entire_binding(),
+                BindingResource::TextureView(&mesh.normals),
+                BindingResource::TextureView(&mesh.depth),
+                BindingResource::TextureView(&mesh.contacts),
+                BindingResource::TextureView(&mesh.cliffs),
+                BindingResource::Sampler(&compare),
+            ];
+            let linear;
+            if let Some(ref sun) = sun {
+                linear = sampler();
+                shader.push_str(
+                    "@group(0) @binding(6) var sunlight: texture_2d<f32>;
+                    @group(0) @binding(7) var linear_sampler: sampler;",
+                );
+                bindings.extend([
+                    BindingResource::TextureView(sun),
+                    BindingResource::Sampler(&linear),
+                ]);
+            } else {
+                shader.push_str("fn sun_filter(h:f32,mu:f32)->vec3f{return vec3f(1.);}
+                    fn air(ray:vec3f,qr:vec3f,a:f32,b:f32,end:f32,hit:bool,source:vec3f,cloud:vec4f)->vec3f{return source;}");
+            }
+            return Self {
+                body,
+                surface: Pass::new(device, &shader, FORMAT, &bindings),
+                clouds: None,
+            };
+        }
+        Self::mapped(
+            renderer,
+            body,
+            &shader,
+            &layers,
+            sun.expect("mapped material requires sunlight"),
+            sampler(),
+            compare,
+        )
+    }
 }
 
 impl Renderer {
@@ -177,176 +315,8 @@ impl Renderer {
                 | TextureUsages::COPY_SRC,
         });
         let view = texture.create_view(&Default::default());
-        let uniform = buffer(&device, 192, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let uniform = buffer(&device, 208, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let mesh = Mesh::new(&device, &uniform);
-        let texture_map = |width, height, format, mip_level_count, data: &[u8]| {
-            device
-                .create_texture_with_data(
-                    &queue,
-                    &TextureDescriptor {
-                        label: None,
-                        size: Extent3d {
-                            width,
-                            height,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count,
-                        sample_count: 1,
-                        dimension: TextureDimension::D2,
-                        format,
-                        view_formats: &[],
-                        usage: TextureUsages::TEXTURE_BINDING,
-                    },
-                    util::TextureDataOrder::LayerMajor,
-                    data,
-                )
-                .create_view(&Default::default())
-        };
-        let map = |bytes: &[u8], format, levels| {
-            let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-                .read_info()
-                .unwrap();
-            let mut data = vec![0; reader.output_buffer_size().unwrap()];
-            let info = reader.next_frame(&mut data).unwrap();
-            let channels = match info.color_type {
-                png::ColorType::Rgba => 4,
-                png::ColorType::Grayscale => 1,
-                png::ColorType::GrayscaleAlpha => 2,
-                _ => panic!("unsupported map"),
-            };
-            let mut start = 0;
-            for level in 1..levels {
-                let w = info.width as usize >> level;
-                let h = info.height as usize >> level;
-                let end = data.len();
-                for y in 0..h {
-                    for x in 0..w {
-                        let base = start + (4 * y * w + 2 * x) * channels;
-                        for c in 0..channels {
-                            let sum: u16 = [0, 1, 2 * w, 2 * w + 1]
-                                .iter()
-                                .map(|i| data[base + i * channels + c] as u16)
-                                .sum();
-                            data.push(((sum + 2) / 4) as u8);
-                        }
-                    }
-                }
-                start = end;
-            }
-            texture_map(info.width, info.height, format, levels, &data)
-        };
-        let world = map(include_bytes!("../assets/world.png"), FORMAT, 1);
-        let island = map(include_bytes!("../assets/hawaii.png"), FORMAT, 1);
-        let basalt = map(
-            include_bytes!("../assets/basalt.png"),
-            TextureFormat::Rgba8Unorm,
-            11,
-        );
-        let coast = map(
-            include_bytes!("../assets/coast.png"),
-            TextureFormat::R8Unorm,
-            5,
-        );
-        let slopes = map(
-            include_bytes!("../assets/slopes.png"),
-            TextureFormat::Rgba8Unorm,
-            5,
-        );
-        let waves = map(
-            include_bytes!("../assets/waves.png"),
-            TextureFormat::Rg8Unorm,
-            10,
-        );
-        let compare = device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            compare: Some(CompareFunction::GreaterEqual),
-            ..Default::default()
-        });
-        let repeat = device.create_sampler(&SamplerDescriptor {
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::Repeat,
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            mipmap_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let sun = texture_map(
-            atmosphere::WIDTH,
-            atmosphere::HEIGHT,
-            TextureFormat::Rgba8Unorm,
-            1,
-            &atmosphere::sunlight(),
-        );
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let weather = map(
-            include_bytes!("../assets/weather.png"),
-            TextureFormat::Rg8Unorm,
-            11,
-        );
-        let layer = device
-            .create_texture(&TextureDescriptor {
-                label: Some("cloud integrals"),
-                size: Extent3d {
-                    width: WIDTH / 2,
-                    height: HEIGHT / 2,
-                    ..SIZE
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                view_formats: &[],
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            })
-            .create_view(&Default::default());
-        let clouds = Pass::new(
-            &device,
-            concat!(
-                include_str!("frame.wgsl"),
-                include_str!("weather.wgsl"),
-                include_str!("clouds.wgsl")
-            ),
-            TextureFormat::Rgba16Float,
-            &[
-                uniform.as_entire_binding(),
-                BindingResource::TextureView(&weather),
-                BindingResource::Sampler(&repeat),
-                BindingResource::TextureView(&mesh.depth),
-            ],
-        );
-        let scene = Pass::new(
-            &device,
-            concat!(
-                include_str!("frame.wgsl"),
-                include_str!("weather.wgsl"),
-                include_str!("earth.wgsl")
-            ),
-            FORMAT,
-            &[
-                uniform.as_entire_binding(),
-                BindingResource::Sampler(&sampler),
-                BindingResource::TextureView(&world),
-                BindingResource::TextureView(&island),
-                BindingResource::TextureView(&sun),
-                BindingResource::TextureView(&mesh.normals),
-                BindingResource::TextureView(&mesh.depth),
-                BindingResource::TextureView(&mesh.contacts),
-                BindingResource::TextureView(&mesh.cliffs),
-                BindingResource::Sampler(&compare),
-                BindingResource::TextureView(&basalt),
-                BindingResource::TextureView(&coast),
-                BindingResource::Sampler(&repeat),
-                BindingResource::TextureView(&slopes),
-                BindingResource::TextureView(&waves),
-                BindingResource::TextureView(&weather),
-                BindingResource::TextureView(&layer),
-            ],
-        );
         let display = surface.map(|surface| {
             let size = window.unwrap().inner_size();
             let mut config = surface
@@ -384,14 +354,14 @@ impl Renderer {
             queries: device.create_query_set(&QuerySetDescriptor {
                 label: None,
                 ty: QueryType::Timestamp,
-                count: 2,
+                count: 5,
             }),
             resolve: buffer(
                 &device,
-                16,
+                40,
                 BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
             ),
-            read: buffer(&device, 16, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
+            read: buffer(&device, 40, BufferUsages::COPY_DST | BufferUsages::MAP_READ),
         });
         Self {
             device,
@@ -399,13 +369,20 @@ impl Renderer {
             texture,
             view,
             uniform,
-            scene,
-            clouds,
-            layer,
+            scene: Default::default(),
+            sunlight: Default::default(),
             mesh,
             display,
             timer,
+            reference: false,
         }
+    }
+
+    pub fn clouds_allocated(&self) -> bool {
+        self.scene
+            .borrow()
+            .as_ref()
+            .is_some_and(|scene| scene.clouds.is_some())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -419,19 +396,36 @@ impl Renderer {
         }
     }
 
-    pub fn draw(&self, earth: Earth, pose: Pose, mode: Mode, terrain: &Ground) {
+    pub fn draw(&self, pose: Pose, mode: Mode, terrain: &Ground) {
+        let body = terrain.body;
+        let shape = body.shape;
+        let view = BodyView::new(body, pose, terrain.ground);
+        let mut active = self.scene.borrow_mut();
+        if active.as_ref().is_none_or(|s| s.body != body) {
+            *active = Some(Scene::new(self, body));
+        }
+        let scene = active.as_ref().unwrap();
         let [right, up, forward] = pose.camera();
         let scale = (pose.photo.hfov.to_radians() / 2.).tan();
-        let eye = pose.site.ecef(earth) / earth.a;
-        let qz = (earth.a / earth.b).powi(2);
+        let state = body.state(pose);
+        let eye = (pose.site.ecef(shape) - state.center) / shape.a;
+        let qz = (shape.a / shape.b).powi(2);
         let g = eye * bevy_math::DVec3::new(1., 1., qz);
-        let offset = pose.site.ecef(earth) - ORIGIN.ecef(earth);
-        let summit = ORIGIN.enu()[2];
-        let shadows = earth == WGS84
+        let fixed = pose.site.ecef(shape);
+        let (offset, summit) = match body.material {
+            Material::Mapped { origin } => (fixed - origin.ecef(shape), origin.enu()[2]),
+            _ => (fixed - bevy_math::DVec3::X * shape.a, pose.site.enu()[2]),
+        };
+        let shadow_origin = if offset.length() < 5500. {
+            offset
+        } else {
+            fixed - view.origin
+        };
+        let shadows = !body.analytic()
             && !mode.mask
             && !mode.coverage
             && terrain.level >= 14
-            && offset.length() < 5500.;
+            && pose.site.h - terrain.ground < 5500.;
         let x = bevy_math::DVec3::Z
             .cross(pose.sun)
             .try_normalize()
@@ -439,13 +433,15 @@ impl Renderer {
         let y = pose.sun.cross(x);
         let snap = |axis: bevy_math::DVec3| {
             let cell = 16. / crate::terrain::NEAR_SIZE as f64;
-            axis.extend(offset.dot(axis).rem_euclid(cell))
+            axis.extend(shadow_origin.dot(axis).rem_euclid(cell))
         };
         let frame = [
             g.extend(eye.dot(g) - 1.),
             (right * scale).extend(qz),
             (up * scale).extend(mode.grid as u8 as f64),
-            forward.extend(if mode.ground_probe {
+            forward.extend(if mode.disc_probe.is_some() {
+                4.
+            } else if mode.ground_probe {
                 3.
             } else if mode.coverage {
                 2.
@@ -456,23 +452,25 @@ impl Renderer {
             } else {
                 0.
             }),
-            pose.sun.extend(earth.a),
+            (state.rotation.inverse() * state.sun).extend(shape.a),
             offset.extend(scale),
             snap(x),
             snap(y),
             summit.extend(shadows as u8 as f64),
-            pose.site
-                .ecef(earth)
-                .rem_euclid(bevy_math::DVec3::splat(1024.))
+            mode.disc_probe
+                .map_or_else(
+                    || fixed.rem_euclid(bevy_math::DVec3::splat(1024.)),
+                    |point| point - fixed,
+                )
                 .extend(0.),
-            (pose.site.ecef(earth) - crate::terrain::mesh_origin(pose.site, terrain.ground))
-                .extend(0.),
+            (fixed - view.origin).extend(mode.base_image as u8 as f64),
             bevy_math::DVec4::new(
-                (earth == WGS84 && !pose.photo.clear) as u8 as f64,
+                (body.environment.clouds_km.is_some() && !pose.photo.clear) as u8 as f64,
                 pose.photo.ev.exp2(),
-                0.,
-                0.,
+                body.analytic() as u8 as f64,
+                mode.probe as u8 as f64,
             ),
+            shadow_origin.extend(0.),
         ]
         .map(|v| v.as_vec4().to_array());
         self.queue
@@ -483,17 +481,28 @@ impl Renderer {
             self.mesh.draw(
                 &mut encoder,
                 &self.queue,
-                pose,
-                (!mode.mask && earth == WGS84).then_some(terrain),
+                &view,
+                (!mode.mask && !body.analytic()).then_some(terrain),
                 shadows,
                 self.timer.as_ref().map(|t| &t.queries),
             );
-            if !mode.mask && !mode.coverage && !mode.ground_probe {
+            if !mode.mask
+                && !mode.coverage
+                && mode.disc_probe.is_none()
+                && !mode.ground_probe
+                && !pose.photo.clear
+                && let Some((clouds, layer)) = &scene.clouds
+            {
                 let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    color_attachments: &[color(&self.layer)],
+                    color_attachments: &[color(layer)],
+                    timestamp_writes: self.timer.as_ref().map(|t| RenderPassTimestampWrites {
+                        query_set: &t.queries,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: Some(3),
+                    }),
                     ..Default::default()
                 });
-                self.clouds.draw(&mut pass);
+                clouds.draw(&mut pass);
             }
         }
         {
@@ -501,18 +510,18 @@ impl Renderer {
                 color_attachments: &[color(&self.view)],
                 timestamp_writes: self.timer.as_ref().map(|t| RenderPassTimestampWrites {
                     query_set: &t.queries,
-                    beginning_of_pass_write_index: mode.empty.then_some(0),
+                    beginning_of_pass_write_index: Some(if mode.empty { 0 } else { 4 }),
                     end_of_pass_write_index: Some(1),
                 }),
                 ..Default::default()
             });
             if !mode.empty {
-                self.scene.draw(&mut pass);
+                scene.surface.draw(&mut pass);
             }
         }
         if let Some(t) = &self.timer {
-            encoder.resolve_query_set(&t.queries, 0..2, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 16);
+            encoder.resolve_query_set(&t.queries, 0..5, &t.resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 40);
         }
         if let Some(d) = &self.display {
             let surface = match d.surface.get_current_texture() {
@@ -529,10 +538,10 @@ impl Renderer {
                 color_attachments: &[color(&view)],
                 ..Default::default()
             });
-            let (w, h) = (d.config.width as f32, d.config.height as f32);
-            let scale = (w / WIDTH as f32).min(h / HEIGHT as f32);
-            let (vw, vh) = (WIDTH as f32 * scale, HEIGHT as f32 * scale);
-            pass.set_viewport((w - vw) * 0.5, (h - vh) * 0.5, vw, vh, 0., 1.);
+            let viewport = Viewport::new(d.config.width, d.config.height);
+            let [x, y] = viewport.origin.as_vec2().to_array();
+            let [w, h] = viewport.size.as_vec2().to_array();
+            pass.set_viewport(x, y, w, h, 0., 1.);
             d.present.draw(&mut pass);
             drop(pass);
             self.queue.submit([encoder.finish()]);
@@ -557,16 +566,21 @@ impl Renderer {
     }
 
     pub fn finish_ms(&self) -> Option<f64> {
-        if let Some(t) = &self.timer {
-            let data = self.read(&t.read);
-            let start = u64::from_ne_bytes(data[..8].try_into().unwrap());
-            let end = u64::from_ne_bytes(data[8..].try_into().unwrap());
-            return end
-                .checked_sub(start)
-                .map(|ticks| ticks as f64 * self.queue.get_timestamp_period() as f64 / 1e6);
-        }
-        self.device.poll(PollType::Wait).unwrap();
-        None
+        self.finish_passes().map(|ms| ms[0])
+    }
+    // Total, cloud integral and fused surface/reconstruction. The latter
+    // two are meaningful only when all three render passes were issued.
+    pub fn finish_passes(&self) -> Option<[f64; 3]> {
+        let Some(t) = &self.timer else {
+            self.device.poll(PollType::Wait).unwrap();
+            return None;
+        };
+        let data = self.read(&t.read);
+        let tick = |i: usize| u64::from_ne_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
+        let ms = |i, j| {
+            tick(j).saturating_sub(tick(i)) as f64 * self.queue.get_timestamp_period() as f64 / 1e6
+        };
+        Some([ms(0, 1), ms(2, 3), ms(4, 1)])
     }
     pub fn pixels(&self) -> Vec<u8> {
         let b = buffer(

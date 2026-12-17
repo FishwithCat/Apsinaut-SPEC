@@ -4,7 +4,8 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-let width = 1600
+let paired = CommandLine.arguments.last == "--paired"
+let width = paired ? 3200 : 1600
 let height = 1000
 let row = width * 4
 let frameSize = row * height
@@ -20,7 +21,7 @@ func encode(_ url: URL, expected: Int) throws {
         AVVideoCodecKey: AVVideoCodecType.h264,
         AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: 16_000_000,
+            AVVideoAverageBitRateKey: paired ? 48_000_000 : 16_000_000,
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoAllowFrameReorderingKey: false,
             AVVideoMaxKeyFrameIntervalKey: 60,
@@ -100,7 +101,7 @@ func validate(_ url: URL, expected: Int) async throws {
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 3, let expected = Int(args[2]), expected > 0 else { throw Failure.invalidArguments }
+    guard args.count == (paired ? 4 : 3), let expected = Int(args[2]), expected > 0 else { throw Failure.invalidArguments }
     let url = URL(fileURLWithPath: args[1])
     try encode(url, expected: expected)
     try await validate(url, expected: expected)
