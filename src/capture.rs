@@ -61,7 +61,16 @@ pub fn run(
             app.world().resource::<Flight>().write(&mut track, t)?;
         }
         let terrain = app.world().non_send_resource::<Surface>();
-        renderer.draw(p, Mode::default(), terrain);
+        let flight = app.world().resource::<Flight>();
+        renderer.draw(
+            p,
+            Mode {
+                time: Some(flight.clock.seconds),
+                cut: flight.cut,
+                ..Mode::default()
+            },
+            terrain,
+        );
         let pixels = renderer.pixels();
         let mut sum = 0u64;
         let mut delta = 0u64;

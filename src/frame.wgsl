@@ -12,10 +12,12 @@ struct Frame {
     summit: vec4f,
     wave_origin: vec4f, // w: daylight optical table blend
     mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres; w: base image only
-    weather: vec4f, // clouds enabled, exposure multiplier, calibration, offline probe
+    weather: vec4f, // clouds enabled, exposure multiplier, material (-1 dry shading, 1 calibration), offline probe
     shadow_origin: vec4f, // w: adaptive daylight integration
     bounds: vec4f, // regional terrain west, south, east, north
     mountain: vec4f, // material fade in degrees, far half-span, depth, AGL
+    drift: vec4f, // integrated wind and shear (m)
+    wind: vec4f, // surface velocity (m/s) and lifecycle phases
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const NEAR = 0.1;
@@ -47,4 +49,18 @@ fn discriminant(ray: vec3f, a: f32, b: f32) -> f32 {
 fn cloud_origin(ray: vec3f, a: f32, b: f32) -> f32 {
     if f.g_c.w<.5 {return 0.;}
     return (b-sqrt(max(0.,discriminant(ray,a,b))))/a;
+}
+
+// Weather-frame vectors are ENU at the fixed material origin. A rotation
+// generator gives a tangent velocity without longitude or a polar singularity.
+fn weather_axes() -> mat3x3f {
+    let up=f.summit.xyz;
+    let east=normalize(vec3f(-up.y,up.x,0.));
+    return mat3x3f(east,cross(up,east),up);
+}
+fn tangent_flow(n:vec3f, motion:vec2f) -> vec3f {
+    return vec3f(motion*n.z,-dot(n.xy,motion));
+}
+fn layer_flow(n:vec3f, y:f32, drift:vec4f) -> vec3f {
+    return tangent_flow(n,drift.xy+clamp(y,0.,1.)*drift.zw);
 }

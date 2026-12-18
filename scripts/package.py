@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-NAME = "Apsinaut-M2.5-arm64"
+NAME = "Apsinaut-M2.6-arm64"
 
 
 def run(*args):
@@ -111,7 +111,7 @@ def assemble(folder):
     run("lipo", "-verify_arch", "arm64", binary)
     info = dict(CFBundleIdentifier="app.apsinaut.viewer", CFBundleName="Apsinaut",
                 CFBundlePackageType="APPL", CFBundleExecutable="apsinaut",
-                CFBundleVersion="25", CFBundleShortVersionString="2.5.0",
+                CFBundleVersion="26", CFBundleShortVersionString="2.6.0",
                 NSHighResolutionCapable=True)
     (contents/"Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -121,7 +121,7 @@ def assemble(folder):
     notices(folder)
     manifests = folder/"manifests"
     manifests.mkdir()
-    for name in ["manifest", "tiles", "aps4", "materials", "weather", "fronts", "cumulus", "region", "imagery", "water", "landcover", "base_surface", "grain"]:
+    for name in ["manifest", "tiles", "aps4", "materials", "weather", "fronts", "trades", "cumulus", "region", "imagery", "water", "landcover", "base_surface", "grain"]:
         path = ROOT / "assets" / (name+".json")
         for asset, digest in json.loads(path.read_text())["outputs"].items():
             if asset == "terrain.bin":  # retired M0.2 mesh
@@ -138,7 +138,7 @@ def assemble(folder):
     if sha(imagery) != region["outputs"]["hawaii.aps"]:
         raise ValueError("hawaii.aps")
     (folder/"DATA.txt").write_text("\n".join([
-        "Apsinaut M2.5 · WGS84",
+        "Apsinaut M2.6 · WGS84",
         "NASA Earth Observatory Blue Marble Next Generation, July 2004",
         layer["attribution"], layer["license"],
         "Optional Japan colour and light pages plus global 2016 night lights. See packs/orbit/pack.json.",
@@ -155,7 +155,7 @@ def assemble(folder):
         region["attribution"], region["license"], region["source"],
         "Cropped, tone adjusted, masked by confidence and filtered into a mip chain.",
         "See manifests/ for sources, processing and SHA-256. terrain.bin is retired.",
-        "Fixed procedural clouds (PCG64 seed 5102019), rock scatter and material detail.\n"
+        "Procedural weather and waves (PCG64 seed 5102019), rock scatter and material detail.\n"
     ]))
     checksums(folder)
 
@@ -191,10 +191,10 @@ if __name__ == "__main__":
             staging = Path(temp)/region/"packs"
             staging.mkdir(parents=True)
             (packs/region).rename(staging/region)
-            archive(staging, f"Apsinaut-{region.title()}-M2.5")
+            archive(staging, f"Apsinaut-{region.title()}-M2.6")
         # Keep the empty pack directory to distinguish an installed base
         # from a cache-only mirror. Sign the base after removing all packs.
         run("codesign", "--force", "--sign", "-", app)
         checksums(folder)
-        base = folder.rename(Path(temp)/"Apsinaut-Base-M2.5-arm64")
+        base = folder.rename(Path(temp)/"Apsinaut-Base-M2.6-arm64")
         archive(base, base.name, signed=True)

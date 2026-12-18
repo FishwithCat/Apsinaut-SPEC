@@ -187,7 +187,11 @@ pub fn run(
                 dark += usize::from(b[2].saturating_sub(a[2]) > 10);
             }
             println!("O1 cloud highlights {bright}, shadow pixels {dark}");
-            assert!(bright > 30000 && dark > 1000);
+            if crate::earth::options().clouds {
+                assert!(bright > 30000 && dark > 1000);
+            } else {
+                assert!(lookup == clear && !renderer.clouds_allocated());
+            }
         } else {
             check_view(key, &lookup);
         }
@@ -256,7 +260,9 @@ pub fn run(
     side.sun = 2. * up.dot(coast.sun) * up - coast.sun;
     let unlit = glint(side);
     println!("Coast bright pixels: facing {lit}, opposite {unlit}");
-    assert!(lit > unlit + 10000);
+    if crate::earth::options().water {
+        assert!(lit > unlit + 10000);
+    }
     ground_checks(&renderer, &mut terrain)?;
     write!(track, "coast,")?;
     write_sample(&mut track, 0., coast, EARTH)?;

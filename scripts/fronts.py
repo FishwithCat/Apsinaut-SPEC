@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["rasterio==1.5.2", "numpy==2.5.5"]
 # ///
-"""Static synoptic field on a sphere, in the local weather frame."""
+"""Synoptic moisture field on a sphere, in the local weather frame."""
 import json
 import warnings
 
@@ -54,17 +54,24 @@ def build():
             points = p[:, mask]
             centre = axis*cos_angle[mask]
             p[:, mask] = centre + (points-centre)*np.cos(angle) + np.cross(axis, points, axis=0)*np.sin(angle)
-        warped = p + .034*noise(original, 14) + .013*noise(original, 50) + .004*noise(original, 128)
+        # Independent displacements avoid the diagonal creases produced by
+        # adding a single scalar to all three coordinates. Elongate systems
+        # along latitude, in the geographic frame before vortex distortion.
+        pole = np.array([0., .9432, .3322], dtype=np.float32)[:, None, None]
+        warped = p + .65*pole*np.sum(p*pole, axis=0)
+        for i in range(3):
+            q = np.roll(original, i, axis=0)
+            warped[i] += .023*noise(q, 12)+.006*noise(q, 43)+.002*noise(q, 132)
         front = np.exp(-((noise(warped, 5)+.21*noise(warped, 18))/.21)**2)
-        cover = (.395 + .235*front + .16*noise(warped, 8) + .105*noise(warped, 31)
-                 + .085*noise(original, 78) + .05*noise(original, 205))
+        cover = (.437 + .215*front + .154*noise(warped, 8) + .096*noise(warped, 31)
+                 + .06*noise(warped, 78) + .034*noise(warped, 205))
         field[row:row+64] = np.clip(cover*255, 0, 255).astype(np.uint8)
     path = OUT/"fronts.png"
     warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)
     with rasterio.open(path, "w", driver="PNG", width=WIDTH, height=WIDTH//2, count=1, dtype="uint8") as dst:
         dst.write(field, 1)
     meta = dict(seed=SEED, generator="scripts/fronts.py, PCG64",
-                source="Procedural spherical noise, 32 differential rotations, no observations",
+                source="Procedural zonally stretched spherical noise, 32 differential rotations, no observations",
                 coordinates="Body-fixed weather frame, equirectangular 4096x2048, ~9.8 km at equator",
                 outputs={path.name:digest(path)})
     (OUT/"fronts.json").write_text(json.dumps(meta, indent=2)+"\n")

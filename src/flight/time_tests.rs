@@ -219,3 +219,30 @@ fn tagged_legacy_preserves_pose_and_sun() {
     assert_eq!(frame.clock, Clock::default());
     assert_eq!(old.sample(0.), preset(EARTH, 2));
 }
+
+#[cfg(feature = "earth-data")]
+#[test]
+fn weather_tours_round_trip_without_wall_time() {
+    use crate::weather::{SEED, Weather};
+    for (name, rate) in [("weather", 60.), ("sea", 1.)] {
+        let track = Track::tour(name, EARTH).unwrap();
+        assert_eq!(track.sample(0.).site, track.sample(4.).site);
+        assert_ne!(track.sample(4.).site, track.sample(8.).site);
+        let mut file = Vec::new();
+        writeln!(file, "{HEADER}").unwrap();
+        for t in [0., 4., 8.] {
+            track.write_at(&mut file, t, track.sample(t)).unwrap();
+        }
+        let replay =
+            Track::parse(std::str::from_utf8(&file).unwrap(), &Catalog::default()).unwrap();
+        for t in [7.5, 0., 3.25, 4., 7.5] {
+            let sample = replay.at(t);
+            assert_eq!(sample.clock.seconds, t * rate);
+            assert_eq!(sample.clock.lighting, Lighting::Manual);
+            assert_eq!(
+                Weather::at(sample.clock.seconds, SEED),
+                Weather::at(track.seconds(t), SEED)
+            );
+        }
+    }
+}

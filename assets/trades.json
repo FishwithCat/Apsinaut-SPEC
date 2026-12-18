@@ -1,0 +1,14 @@
+{
+  "seed": 5102019,
+  "generator": "scripts/trades.py",
+  "date": "2026-12-18",
+  "source": "Procedural weather.png and Copernicus GLO-30 DSM (EGM2008). Inputs, dates and hashes in tiles.json",
+  "attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "coordinates": "WGS84 ENU km around 19.403315589686887 N, -155.29243806030556 E. +Y north, 640 km square, 156.25 m/texel",
+  "trades": "Wind-aligned cover, growth tendency",
+  "banks": "weather.png RG plus stationary east/north gradients (256 km square, 250 m/texel, 3 km Gaussian, ±0.08 m/m, fade at 101–125 km)",
+  "outputs": {
+    "trades.png": "82ce66e5270a14ad79571ff71025ccc649a017ea676727a00a70570dd361d607",
+    "banks.png": "02c39848bb476c8236eddb3d58dc5634486b940b1f581aaa03ec85f5cfe50cd5"
+  }
+}

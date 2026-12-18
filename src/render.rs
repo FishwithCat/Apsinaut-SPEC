@@ -349,7 +349,7 @@ impl Renderer {
                 | TextureUsages::COPY_SRC,
         });
         let view = texture.create_view(&Default::default());
-        let uniform = buffer(&device, 240, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let uniform = buffer(&device, 272, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let mesh = Mesh::new(&device, &uniform);
         let display = surface.map(|surface| {
             let size = window.unwrap().inner_size();
@@ -551,6 +551,18 @@ impl Renderer {
         } else {
             0.
         };
+        let options = crate::earth::options();
+        let weather =
+            if scene.clouds.is_some() || (options.water && body.environment.water_m.is_some()) {
+                let seconds = if options.fixed_weather || options.legacy_weather {
+                    0.
+                } else {
+                    mode.time.unwrap_or_default()
+                };
+                crate::weather::Weather::at(seconds, crate::weather::SEED)
+            } else {
+                Default::default()
+            };
         let frame = [
             g.extend(eye.dot(g) - 1.),
             (right * scale).extend(qz),
@@ -587,9 +599,15 @@ impl Renderer {
                 mode.base_image as u8 as f64
             }),
             bevy_math::DVec4::new(
-                (body.environment.clouds_km.is_some() && !pose.photo.clear) as u8 as f64,
+                (scene.clouds.is_some() && !pose.photo.clear) as u8 as f64,
                 pose.photo.ev.exp2(),
-                body.analytic() as u8 as f64,
+                if matches!(body.material, Material::Mapped { .. })
+                    && (!options.water || body.environment.water_m.is_none())
+                {
+                    -1.
+                } else {
+                    body.analytic() as u8 as f64
+                },
                 mode.probe as u8 as f64,
             ),
             shadow_origin.extend(
@@ -611,6 +629,8 @@ impl Renderer {
                 },
                 clearance,
             ),
+            weather.drift,
+            weather.wind,
         ]
         .map(|v| v.as_vec4().to_array());
         self.queue
@@ -650,7 +670,7 @@ impl Renderer {
                 clouds.draw(&mut pass);
                 drop(pass);
                 if let Some(history) = &mut scene.history {
-                    history.draw(self, &mut encoder, terrain, pose, mode);
+                    history.draw(self, &mut encoder, terrain, pose, mode, weather.drift);
                 }
             } else if let Some(history) = &mut scene.history {
                 history.invalidate();

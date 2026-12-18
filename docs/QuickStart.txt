@@ -1,4 +1,4 @@
-Apsinaut   /   M2.5
+Apsinaut   /   M2.6
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -7,6 +7,14 @@ Apple Silicon · Metal · 1600 × 1000
 前 15 秒在基拉韦厄火山口西缘步移。约 23–28 秒穿越云层，55 秒升至
 400 km，转向地平线，75 秒开始下降，115 秒回到原地。演示全程固定太阳。
 按空格暂停或继续，R 从头播放，Esc 退出。转头、移动或选机位即手动接管。
+
+动态天气与海面
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --tour weather --once
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --tour sea --once
+两段都先定机位 4 秒，再横移 4 秒。第一段用 60 倍速观察风、云与投影，
+第二段以正常速度观察海面反光。默认路线时钟暂停，按反引号启动时钟。
+--fixed-weather 将天气与海面固定在历元，--no-clouds 关闭云、云影和局部雾，
+--no-water 停用海面材质，保留原水位、拾取与岸线。回放请保持相同的命令行开关。
 
 珠峰日出
 在解压目录运行下列命令。两段都用固定曝光和相同的太阳轨迹，分别观察山脊的长阴影和峰顶上方的空气透视。
@@ -76,5 +84,5 @@ Orbit 包含日本部分区域约 464 m 的日间影像和夜光，以及约 4.9
 镜像须提供 2026121801/face0.aps4 等分面文件、detail.aps4 及 imagery.aps4，支持 HTTP Range。
 --cache DIR 指定缓存位置，--cache-mib N 设置 0 到 10240 MiB，默认 5120。
 0 停用磁盘缓存。缓存不可写时仍能浏览。
-云是固定天气演示，地形与影像来自不同时期。
+云和风是离线程序模拟，地形与影像来自不同时期。
 仅供观察和开发评审。数据来源和署名见 DATA.txt 与 manifests/，依赖见 ThirdParty.txt。

@@ -28,19 +28,20 @@ mod verify;
 mod verify_disc;
 mod viewer;
 mod water;
+mod weather;
 
 const USAGE: &str =
-    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--no-orbit] [--no-lights] [--legacy-weather] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
+    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--no-orbit] [--no-lights] [--legacy-weather] [--fixed-weather] [--no-clouds] [--no-water] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
 [--date YYYY-MM-DDTHH:MM:SSZ] [--time-scale 1..86400] [--paused] [--space]
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
-apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|orbit|views|bench|movie|errors|errors16|ablate|reference
+apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|orbit|weather|views|bench|movie|errors|errors16|ablate|reference
 [--terrain-lod adaptive|hysteresis|morph] [--segments all|dawn|up,down,mountain,coast,...] [--timeline]
 [--air-mode default|single|march|refresh]
 [--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
-apsinaut --tour sunset|scan|day|spin [--once]
-apsinaut --frames flight|compare|sunset|scan|day|spin (raw RGBA 1600x1000 30 fps to stdout)
+apsinaut --tour sunset|scan|day|spin|weather|sea [--once]
+apsinaut --frames flight|compare|sunset|scan|day|spin|weather|sea (raw RGBA 1600x1000 30 fps to stdout)
 
 9 sunlit globe, H fit globe, drag rotate, scroll/pinch zoom, double-click to land
 right-click lock, L toggle center lock, U unlock, V level view, J enter latitude,longitude, F light this side
@@ -167,6 +168,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--verify-stream" => streaming = true,
             "--no-orbit" => options.orbit = false,
             "--no-lights" => options.lights = false,
+            "--no-clouds" => options.clouds = false,
+            "--no-water" => options.water = false,
+            "--fixed-weather" => options.fixed_weather = true,
             "--legacy-weather" => options.legacy_weather = true,
             "--no-detail" => detail = false,
             "--no-imagery" => imagery = false,

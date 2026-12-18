@@ -1,9 +1,9 @@
 {
   "seed": 5102019,
   "generator": "scripts/fronts.py, PCG64",
-  "source": "Procedural spherical noise, 32 differential rotations, no observations",
+  "source": "Procedural zonally stretched spherical noise, 32 differential rotations, no observations",
   "coordinates": "Body-fixed weather frame, equirectangular 4096x2048, ~9.8 km at equator",
   "outputs": {
-    "fronts.png": "906c248764081819fec62d0997b5d28b9453e16a7cd8e831c2f7b57d9b6cce4f"
+    "fronts.png": "45719acc2a6df4f01832075228c6dc9e27e1c2f647669188f919dc8cfe817af3"
   }
 }

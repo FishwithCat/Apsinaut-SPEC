@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-const DYNAMIC: [(&str, usize); 2] = [("day", 12), ("spin", 12)];
+const DYNAMIC: [(&str, usize); 4] = [("day", 12), ("spin", 12), ("weather", 8), ("sea", 8)];
 const DAWN: [(&str, usize); 7] = [
     ("valley", 4),
     ("peak", 4),
@@ -18,7 +18,7 @@ const DAWN: [(&str, usize); 7] = [
     ("disc", 4),
 ];
 
-const SEGMENTS: [(&str, usize); 13] = [
+const SEGMENTS: [(&str, usize); 17] = [
     ("A1", 8),
     ("A2", 8),
     ("up", 10),
@@ -32,6 +32,10 @@ const SEGMENTS: [(&str, usize); 13] = [
     ("return", 4),
     ("mountain", 20),
     ("coast", 12),
+    ("wind-up", 10),
+    ("wind-down", 5),
+    ("wind-hover", 2),
+    ("wind-turn", 3),
 ];
 
 fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
@@ -227,12 +231,20 @@ fn views(
         }
     }
     if !ablate && renderer.reference_samples.is_none() {
-        for (name, _) in DYNAMIC {
+        for (name, duration) in DYNAMIC {
             let track = Track::tour(name, EARTH).unwrap();
-            for t in [0, 3, 6, 9] {
-                let p = track.sample(f64::from(t));
+            for t in [0, 3, 6, duration.min(9)] {
+                let t = t as f64;
+                let p = track.sample(t);
                 terrain.settle(p);
-                renderer.draw(p, Mode::default(), terrain);
+                renderer.draw(
+                    p,
+                    Mode {
+                        time: Some(track.seconds(t)),
+                        ..Default::default()
+                    },
+                    terrain,
+                );
                 screenshot(renderer, &format!("{name}-{t}"))?;
             }
         }
@@ -252,7 +264,9 @@ pub fn run(
                 .iter()
                 .copied()
                 .filter(|(s, _)| {
-                    (list == "all" && !matches!(*s, "mountain" | "coast"))
+                    (list == "all"
+                        && !matches!(*s, "mountain" | "coast")
+                        && !s.starts_with("wind-"))
                         || list.split(',').any(|v| v == *s)
                 })
                 .chain(
@@ -283,6 +297,7 @@ pub fn run(
             | "ground"
             | "ground-movie"
             | "orbit"
+            | "weather"
             | "atlas"
             | "bench"
             | "movie"
@@ -301,6 +316,9 @@ pub fn run(
     }
     if name.starts_with("ground") {
         return ground(&renderer, &mut terrain, name == "ground-movie");
+    }
+    if name == "weather" {
+        return weather(&renderer, &mut terrain);
     }
     if name == "orbit" {
         return orbit(&renderer, &mut terrain);
@@ -337,17 +355,30 @@ pub fn run(
             .any(|(s, _)| *s == segment)
             .then(|| Track::tour(segment, EARTH))
             .transpose()?;
+        let path = segment.strip_prefix("wind-").unwrap_or(segment);
         let pose = |t| {
             dynamic
                 .as_ref()
-                .map_or_else(|| pose_at(segment, t, &scan), |d| d.sample(t))
+                .map_or_else(|| pose_at(path, t, &scan), |d| d.sample(t))
+        };
+        let moving = (path != segment).then_some(match path {
+            "up" => 22.,
+            "down" => 94.,
+            _ => 25.,
+        });
+        let draw_mode = |t, probe| Mode {
+            time: moving
+                .map(|start| start + t)
+                .or_else(|| dynamic.as_ref().map(|track| track.seconds(t))),
+            probe,
+            ..Default::default()
         };
         let initial = pose(0.);
         terrain.settle(initial);
         let mut track = BufWriter::new(File::create(format!("runs/{segment}.csv"))?);
         writeln!(track, "{HEADER}")?;
         for _ in 0..if name == "bench" { 60 } else { 1 } {
-            renderer.draw(initial, Mode::default(), &terrain);
+            renderer.draw(initial, draw_mode(0., Probe::Off), &terrain);
             renderer.finish_ms();
         }
         let mut previous = vec![
@@ -363,18 +394,18 @@ pub fn run(
             let t = i as f64 / 30.;
             let mut p = pose(t);
             terrain.select_cut(p);
-            if matches!(segment, "up" | "down") {
+            if matches!(path, "up" | "down") {
                 place(
                     &mut p,
                     terrain.ground,
-                    if segment == "up" { 22. + t } else { 94. + t },
+                    if path == "up" { 22. + t } else { 94. + t },
                 );
             }
             terrain.reproject(p);
             if let Some(r) = &reference {
-                renderer.draw(p, mode(Probe::Opacity), &terrain);
+                renderer.draw(p, draw_mode(t, Probe::Opacity), &terrain);
                 let a = renderer.pixels();
-                r.draw(p, mode(Probe::Reference), &terrain);
+                r.draw(p, draw_mode(t, Probe::Reference), &terrain);
                 let b = r.pixels();
                 let mut sums = [0_u64; 6];
                 let (mut edges, mut local) = (0_u64, 0_u64);
@@ -420,14 +451,14 @@ pub fn run(
                     "{segment},{i},{a:.8},{b:.8},{e:.8},{d:.8},{edges},{edge:.8},{l:.8},{le:.8},{x},{y},{z}"
                 )?;
             } else {
-                renderer.draw(p, Mode::default(), &terrain);
+                renderer.draw(p, draw_mode(t, Probe::Off), &terrain);
                 if name == "bench" {
                     let cpu = begin.elapsed().as_secs_f64() * 1000.;
                     let [gpu, cloud, fused] = renderer
                         .finish_passes()
                         .ok_or("GPU timestamps unavailable")?;
                     let frame = begin.elapsed().as_secs_f64() * 1000.;
-                    renderer.draw(p, mode(Probe::SkipReconstruction), &terrain);
+                    renderer.draw(p, draw_mode(t, Probe::SkipReconstruction), &terrain);
                     let bypass = renderer.finish_passes().unwrap()[2];
                     writeln!(
                         csv,
@@ -440,7 +471,9 @@ pub fn run(
                     out.write_all(&pixels)?;
                 }
             }
-            if let Some(d) = &dynamic {
+            if let Some(start) = moving {
+                write_moving(&mut track, t, p, EARTH, start + t)?;
+            } else if let Some(d) = &dynamic {
                 d.write_at(&mut track, t, p)?;
             } else {
                 write_sample(&mut track, t, p, EARTH)?;
@@ -708,7 +741,10 @@ fn export_pack(terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn stress_routes_hold_weather_and_return() {
     let scan = Track::tour("scan", EARTH).unwrap();
-    for (name, duration) in &SEGMENTS[6..] {
+    for (name, duration) in SEGMENTS[6..]
+        .iter()
+        .filter(|(s, _)| !s.starts_with("wind-"))
+    {
         let initial = pose_at(name, 0., &scan);
         for i in 0..=duration * 30 {
             let p = pose_at(name, i as f64 / 30., &scan);
@@ -722,4 +758,166 @@ fn stress_routes_hold_weather_and_return() {
     assert_eq!(pose_at("return", 0., &scan), pose_at("return", 4., &scan));
     assert!(pose_at("base", 0., &scan).site.h < 2000.);
     assert!(pose_at("base", 4., &scan).site.h > 2000.);
+}
+
+// Same rendering path as the viewer. Settle imagery before comparing bytes,
+// so page publication cannot masquerade as a change of weather.
+fn weather(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> {
+    let mut csv = BufWriter::new(File::create("runs/weather-check.csv")?);
+    writeln!(
+        csv,
+        "view,start_crc,paused_crc,advanced_crc,restored_crc,edge_opacity_mae"
+    )?;
+    let options = crate::earth::options();
+    let mut cases = Vec::new();
+    for name in ["weather", "sea"] {
+        let p = Track::tour(name, EARTH)?.sample(0.);
+        cases.push((name, p, p));
+    }
+    for (name, lat, lon) in [
+        ("date-line", 0_f64, 180_f64),
+        ("north", 90., 0.),
+        ("south", -90., 0.),
+        ("orbit-edge", 35.5, 143.533333),
+    ] {
+        let mut p = japan();
+        let step = 0.1 / R;
+        let polar = lat.abs() == 90.;
+        p.site.lat = lat.to_radians() - if polar { step * lat.signum() } else { 0. };
+        p.site.lon = lon.to_radians() - if polar { 0. } else { step };
+        p.sun = p.site.enu()[2];
+        let mut q = p;
+        q.move_to(Site {
+            lon: crate::planet::wrap(
+                p.site.lon
+                    + if polar {
+                        std::f64::consts::PI
+                    } else {
+                        2. * step
+                    },
+            ),
+            ..p.site
+        });
+        cases.push((name, p, q));
+    }
+    for (name, p, q) in cases {
+        terrain.settle(p);
+        let mode = |time, cut| Mode {
+            time: Some(time),
+            cut,
+            probe: Probe::Opacity,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let t = 5_900_000_000.125;
+        loop {
+            renderer.draw(p, mode(t, 0), terrain);
+            renderer.finish_ms();
+            if renderer.imagery().unwrap().stable {
+                break;
+            }
+            if start.elapsed().as_secs_f64() > 8. {
+                return Err(format!("{name}: imagery did not settle").into());
+            }
+        }
+        let draw = |pose, mode, terrain: &Surface| {
+            renderer.draw(pose, mode, terrain);
+            renderer.pixels()
+        };
+        let first = draw(p, mode(t, 1), terrain);
+        let held = draw(p, mode(t, 1), terrain);
+        let advanced = draw(p, mode(t + 180., 1), terrain);
+        let _ = draw(p, mode(-5_600_000_000., 2), terrain);
+        let restored = draw(p, mode(t, 3), terrain);
+        terrain.settle(q);
+        let adjacent = draw(q, mode(t, 4), terrain);
+        let alpha = |a: &[u8], b: &[u8]| {
+            let error: u64 = a
+                .iter()
+                .zip(b)
+                .skip(3)
+                .step_by(4)
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum();
+            error as f64 / (255. * f64::from(WIDTH * HEIGHT))
+        };
+        let edge = alpha(&first, &adjacent);
+        let [a, b, c, d] = [&first, &held, &advanced, &restored].map(|v| crc32fast::hash(v));
+        writeln!(csv, "{name},{a:08x},{b:08x},{c:08x},{d:08x},{edge:.9}")?;
+        assert!(
+            first == held && first == restored,
+            "{name}: unstable pause or seek"
+        );
+        assert!(edge < 0.001, "{name}: discontinuous cloud opacity");
+        if options.fixed_weather || options.legacy_weather || (!options.clouds && !options.water) {
+            assert!(first == advanced, "{name}: frozen environment changed");
+        } else if name == "sea" && options.water {
+            assert!(first != advanced, "no wave motion");
+        } else if name == "weather" && options.clouds {
+            assert!(alpha(&first, &advanced) > 0.01, "no cloud motion");
+        }
+    }
+    if options.clouds && !options.fixed_weather && !options.legacy_weather {
+        advection(renderer, terrain)?;
+    }
+    Ok(())
+}
+
+// Compare a fixed camera and one following the expected mass displacement.
+// SkipReconstruction exposes the sun shadow on the sea without foreground
+// cloud radiance. Both draws keep the same weather, sun and projection.
+fn advection(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::weather::{SEED, Weather};
+    let mut p = Track::tour("sea", EARTH)?.sample(0.);
+    p.site.h = 15000.;
+    p.pitch = -std::f64::consts::FRAC_PI_2;
+    p.sun = p.site.enu()[2];
+    terrain.settle(p);
+    let elapsed = 24.;
+    let shift = Weather::at(elapsed, SEED).drift - Weather::at(0., SEED).drift;
+    let mut moved = p;
+    moved.site.lat += (shift.y + 0.34 * shift.w) / R;
+    moved.site.lon += (shift.x + 0.34 * shift.z) / (R * p.site.lat.cos());
+    let mut csv = BufWriter::new(File::create("runs/advection.csv")?);
+    writeln!(csv, "component,stationary_mae,following_mae")?;
+    for (name, probe, channel) in [
+        ("cloud", Probe::Opacity, 3),
+        ("shadow", Probe::SkipReconstruction, 0),
+    ] {
+        let draw = |pose, time| {
+            renderer.draw(
+                pose,
+                Mode {
+                    time: Some(time),
+                    probe,
+                    ..Default::default()
+                },
+                terrain,
+            );
+            renderer.pixels()
+        };
+        let first = draw(p, 0.);
+        let difference = |pose| {
+            let other = draw(pose, elapsed);
+            first
+                .iter()
+                .zip(other)
+                .skip(channel)
+                .step_by(4)
+                .map(|(x, y)| u64::from(x.abs_diff(y)))
+                .sum::<u64>() as f64
+                / f64::from(WIDTH * HEIGHT)
+        };
+        let stationary = difference(p);
+        // Both nadir views are entirely over water and use the same cut.
+        let following = difference(moved);
+        writeln!(csv, "{name},{stationary:.6},{following:.6}")?;
+        if name == "cloud" || crate::earth::options().water {
+            assert!(
+                following < stationary,
+                "{name}: unexpected wind displacement"
+            );
+        }
+    }
+    Ok(())
 }

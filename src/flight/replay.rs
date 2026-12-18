@@ -13,13 +13,26 @@ pub const HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pi
 fn seed(body: BodyDefinition) -> u32 {
     match body.layer.dataset {
         Dataset::Relief { seed } => seed,
-        Dataset::Survey => 5102019, // installed weather textures, scripts/weather.py
+        Dataset::Survey => crate::weather::SEED, // installed weather textures, scripts/weather.py
         Dataset::Analytic => 0,
     }
 }
 
 pub fn write_sample(out: &mut impl Write, t: f64, p: Pose, body: BodyDefinition) -> io::Result<()> {
     Sample::fixed(t, p, body).write(out)
+}
+
+pub fn write_moving(
+    out: &mut impl Write,
+    t: f64,
+    p: Pose,
+    body: BodyDefinition,
+    seconds: f64,
+) -> io::Result<()> {
+    let mut sample = Sample::fixed(t, p, body);
+    sample.clock.paused = false;
+    sample.clock.seconds = seconds;
+    sample.write(out)
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +106,32 @@ impl Track {
     }
 
     pub fn tour(name: &str, body: BodyDefinition) -> Result<Self, String> {
+        if matches!(name, "weather" | "sea") {
+            if body != EARTH {
+                return Err("weather and sea tours require Earth".into());
+            }
+            let sea = name == "sea";
+            let mut pose = preset(body, if sea { 8 } else { 2 });
+            if sea {
+                pose.site.lon -= 0.14_f64.to_radians();
+                pose.site.h = 52.;
+                pose.pitch = -22_f64.to_radians();
+            } else {
+                pose.pitch = -33_f64.to_radians();
+            }
+            let mut start = Sample::fixed(0., pose, body);
+            start.clock.paused = false;
+            start.clock.rate = if sea { 1. } else { 60. };
+            let mut hold = start;
+            hold.t = 4.;
+            hold.clock.seconds = hold.t * start.clock.rate;
+            let mut end = hold;
+            end.t = 8.;
+            end.clock.seconds = end.t * start.clock.rate;
+            let side = if sea { 35. } else { 2400. };
+            end.pose.site.lon += side / (R * pose.site.lat.cos());
+            return Ok(Self(vec![start, hold, end]));
+        }
         if matches!(name, "day" | "spin") {
             let mut pose = preset(body, 4);
             pose.site.h = if body == EARTH {
@@ -306,6 +345,9 @@ impl Track {
     }
     pub fn body(&self, t: f64) -> BodyDefinition {
         self.0[self.0.partition_point(|x| x.t <= t).saturating_sub(1)].body
+    }
+    pub(crate) fn seconds(&self, t: f64) -> f64 {
+        self.at(t).clock.seconds
     }
     pub(crate) fn sample(&self, t: f64) -> Pose {
         let mut s = self.at(t);

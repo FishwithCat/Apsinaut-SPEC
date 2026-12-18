@@ -123,6 +123,15 @@ fn basalt(p: vec3f, dist: f32, h: f32, face: vec3f, stone: f32) -> Lava {
     return Lava(albedo,n,rough);
 }
 
+// Blend slopes in the three body planes. A single oblique projection
+// degenerates into parallel scratches along an entire great circle.
+fn wave_slope(p:vec3f, w:vec3f, lod:f32)->vec3f {
+    let a=(textureSampleLevel(waves,wrap,p.yz,lod).xy-.5)*w.x;
+    let b=(textureSampleLevel(waves,wrap,p.zx,lod).xy-.5)*w.y;
+    let c=(textureSampleLevel(waves,wrap,p.xy,lod).xy-.5)*w.z;
+    return vec3f(b.y+c.x,c.y+a.x,a.y+b.x);
+}
+
 // A distribution of reflecting wave slopes. Resolve metre-scale waves only
 // when the ray footprint is small. The wide lobe survives at orbital scale.
 fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f, shelf: f32) -> vec3f {
@@ -136,24 +145,30 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         textureSampleLevel(grain_map,wrap,n.yz*79.,lod).a,
         textureSampleLevel(grain_map,wrap,n.zx*91.,lod).a,
         textureSampleLevel(grain_map,wrap,n.xy*84.,lod).a));
+    let axes=weather_axes();
+    let local=n*axes;
+    let wind=axes*tangent_flow(local,f.wind.xy);
     var wave = n;
 
     if footprint<55. {
         let p = f.wave_origin.xyz+ray*dist;
-        let uv = vec2f(p.x-p.z,p.y+0.5*p.z);
-        let a = textureSampleLevel(waves,wrap,uv/64.,max(0.,log2(footprint*8.)));
-        let b = textureSampleLevel(waves,wrap,uv.yx/512.,max(0.,log2(footprint)));
-        let slope = (a.xy-0.5)*0.29+(b.yx-0.5)*0.19;
-        wave = normalize(n+vec3f(slope,slope.y*0.5-slope.x)*(1.-smoothstep(12.,55.,footprint)));
+        // Preserve the 1024 m origin wrap for both wavelengths.
+        let shift=axes*tangent_flow(local,f.drift.xy);
+        let weights=normalize(w*w);
+        let ripple=wave_slope((p-.18*shift)/64.,weights,log2(footprint*8.));
+        let swell=wave_slope((p-.73*shift)/512.,weights,log2(footprint));
+        let slope=.32*ripple+.21*swell;
+        let downwind=wind*dot(slope,wind)/(.32+dot(wind,wind));
+        let tangent=slope-n*dot(n,slope);
+        wave=normalize(n+(.86*tangent+.48*downwind)*(1.-smoothstep(12.,55.,footprint)));
     }
     let half_vec = normalize(f.sun.xyz-ray+1e-7*n);
     let fresnel = 0.021+0.979*pow(1.-clamp(dot(wave,-ray),0.,1.),5.);
     let nh = clamp(dot(half_vec,wave),0.,1.);
     // Anisotropic Gaussian wave slopes with unresolved roughness.
     // Tangent wind loses direction smoothly at its two poles.
-    let wind=cross(vec3f(.12,-.25,1.),n);
-    let crosswind=dot(half_vec,cross(n,wind))*inverseSqrt(.005+dot(wind,wind));
-    let variance=.006+.026*slick*slick+.006*smoothstep(20.,450.,footprint);
+    let crosswind=dot(half_vec,cross(n,wind))*inverseSqrt(.32+dot(wind,wind));
+    let variance=.005+.003*length(wind)*slick*slick+.006*smoothstep(20.,450.,footprint);
     let cos2=max(.01,nh*nh);
     let slopes=(1.-cos2+.65*crosswind*crosswind)/cos2;
     let distribution=exp(-slopes/variance)/(variance*cos2*cos2);
@@ -357,8 +372,13 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         if kind==2u && f.mesh_eye.w==0. && day<.025 {
             source+=emission(uv,footprint,day,night);
         }
-        if map.a<1. {
+        if map.a<1. && f.weather.z>=0. {
             source = mix(water(n,ray,dist,day,ambient,solar,shelf),land,map.a);
+        }
+        if !LEGACY_WEATHER && f.weather.x>0. && h<2000. && dist<50000. {
+            let pos=weather_pos(f.offset.xyz+ray*dist);
+            let fog=surface_fog(pos,h,dist);
+            source=mix(source,ambient*1.55+solar*(.66*max(day,0.)),fog);
         }
         source += grid(deg,width,day);
     }
@@ -381,7 +401,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             let footprint = range*radius*f.offset.w/800.;
             if footprint>3. {
                 let pos = weather_pos(f.offset.xyz+ray*(range*f.sun.w));
-                let field = cover(pos,footprint);
+                let field = weather_at(pos,.5,footprint);
                 let opacity = .94*smoothstep(.43,.89,field);
                 let light = .19+.34*smoothstep(.48,.97,field);
                 let distance = (range-cloud_origin(ray,a,b))*radius;

@@ -15,7 +15,7 @@ use crate::{
     planet::{BodyState, Frame, Lighting},
 };
 use replay::Sample;
-pub use replay::{HEADER, Track, write_sample};
+pub use replay::{HEADER, Track, write_moving, write_sample};
 
 #[derive(Resource)]
 pub struct Flight {

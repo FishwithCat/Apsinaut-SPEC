@@ -1,6 +1,6 @@
 # Apsinaut · MVP2 高保真动态 Planet Engine
 
-**状态**　从 [M1.5](docs/M1.5.md) 的 `db29edb` 接入。[M2.0 基线与诊断](docs/M2.0.md)已落地。[M2.1 原版](docs/M2.1.md)保留为 balanced 对照。[穿云闪烁修复](docs/M2.1-flicker.md)已作为 stable 默认启用，两处连续明暗跳变未再复现。按原四点参考，上、下穿误差分别降低 54.84% 和 53.74%，未达到双向 60% 要求。正常速度交互观感待复核，M2.1 暂未通过。[M2.2 地形与喜马拉雅包](docs/M2.2.md)已实现，两条剖面的高差误差和绝对误差 P95 均降低。投影超限和帧时间见报告，正常速度交互评审待完成。[M2.3 时间与参考系](docs/M2.3.md)已实现，动态日照按需启用。原生窗口有超过 50 ms 的间隔，交互观感待评审。[M2.4 大气与光照](docs/M2.4.md)已实现。13 段离屏与两段原生窗口短测达标，谷地阴影边界和高空条状云仍需复核，待交互评审。[M2.5 轨道视觉](docs/M2.5.md)已实现日本样区和全球夜光，保留基础包。原扫描及新增跨海路线达标，上穿和下穿超时，交互评审待完成。M1.6 与最终长测仍待执行。
+**状态**　从 [M1.5](docs/M1.5.md) 的 `db29edb` 接入。[M2.0 基线与诊断](docs/M2.0.md)已落地。[M2.1 原版](docs/M2.1.md)保留为 balanced 对照。[穿云闪烁修复](docs/M2.1-flicker.md)已作为 stable 默认启用，两处连续明暗跳变未再复现。按原四点参考，上、下穿误差分别降低 54.84% 和 53.74%，未达到双向 60% 要求。正常速度交互观感待复核，M2.1 暂未通过。[M2.2 地形与喜马拉雅包](docs/M2.2.md)已实现，两条剖面的高差误差和绝对误差 P95 均降低。投影超限和帧时间见报告，正常速度交互评审待完成。[M2.3 时间与参考系](docs/M2.3.md)已实现，动态日照按需启用。原生窗口有超过 50 ms 的间隔，交互观感待评审。[M2.4 大气与光照](docs/M2.4.md)已实现。13 段离屏与两段原生窗口短测达标，谷地阴影边界和高空条状云仍需复核，待交互评审。[M2.5 轨道视觉](docs/M2.5.md)已实现日本样区和全球夜光，保留基础包。原扫描及新增跨海路线达标，上穿和下穿超时，交互评审待完成。[M2.6 动态天气与海面](docs/M2.6.md)已实现，近地轨道云场已更新。天气和海面两段达标，固定和动态穿云、跨海超时。动态下穿云缘误差仍高，待交互评审。M1.6 与最终长测仍待执行。
 
 **交付体验**　在喜马拉雅山谷中看日出，沿山脊升至雪峰上方，继续拉远至 400 km，保持山系位置、光照和尺度连续。切到空间固定视角，看地球自转、晨昏线移动和城市灯光亮起。再转到夏威夷，贴云顶横移、穿云下降、停在火山口边。全程可手动接管，空缓存断网也能完成。安装增强包后可以看清更细的山脊和海岸。
 
@@ -131,9 +131,9 @@ CPU 使用 `f64`、米、弧度和秒，先减局部原点再转 GPU `f32`。明
 
 ### M2.6 · 动态天气与海面
 
-- [ ] 用天体固连坐标、模拟时刻、种子及分层风场驱动云团平移、生成和消散。先让单层云与其阴影一起移动，再加入不同高度风速、地形抬升和局部雾。云影从同一时刻的密度场求得。
-- [ ] 云层重投影补偿风场位移。跨经线、极区、区域包边界、长时间加速和跳时分别测试。天气状态可按时间重新求值或从确定性检查点恢复。
-- [ ] 根据近海风向驱动波纹、波浪与高光。首版波浪作用于视觉法线，保持既有水面高程、拾取和岸线规则。水体与云层均可独立禁用。
+- [x] 用天体固连坐标、模拟时刻、种子及分层风场驱动云团平移、生成和消散。先让单层云与其阴影一起移动，再加入不同高度风速、地形抬升和局部雾。云影从同一时刻的密度场求得。
+- [x] 云层重投影补偿风场位移。跨经线、极区、区域包边界、长时间加速和跳时分别测试。天气状态可按时间重新求值或从确定性检查点恢复。
+- [x] 根据近海风向驱动波纹、波浪与高光。首版波浪作用于视觉法线，保持既有水面高程、拾取和岸线规则。水体与云层均可独立禁用。
 
 **通过条件**　固定相机观察云与影同步移动，侧向移动时可辨风场运动和相机视差。暂停时环境稳定，回放或跳到同一时刻能恢复相同天气和海面相位。不同帧率下验证状态一致性，重新检查穿云闪烁与残影。
 
@@ -220,6 +220,11 @@ run_planet_review orbit --review orbit
 run_planet_review orbit_base --no-detail --review orbit
 run_planet_review coast --replay "$project_root/docs/m25/coast.csv" --once
 run_planet_review coast_bench --review bench --segments coast
+run_planet_review weather --tour weather --once
+run_planet_review sea --tour sea --once
+run_planet_review weather_check --review weather
+run_planet_review weather_bench --review bench --segments weather,sea,wind-up,wind-down
+run_planet_review weather_errors --review errors --segments wind-up,wind-down,wind-hover,wind-turn
 run_planet_review errors --review errors --segments up,down,base,hover,top,turn,return
 run_planet_review bench --review bench --segments all
 run_planet_review route --bench earth

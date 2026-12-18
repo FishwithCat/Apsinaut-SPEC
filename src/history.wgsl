@@ -3,6 +3,7 @@ struct Previous {
     up:vec4f,
     forward:vec4f,
     offset_valid:vec4f,
+    drift:vec4f,
 }
 @group(0) @binding(1) var<uniform> prev:Previous;
 @group(0) @binding(2) var current:texture_2d<f32>;
@@ -27,7 +28,14 @@ fn result(value:vec4f,reason:f32,weight:f32)->vec4f {
     if now.z<.015 {return result(now,2.,0.);}
     let xy=(pixel.xy-vec2f(400.,250.))/vec2f(400.,-400.);
     let ray=normalize(f.forward_mask.xyz+f.right_qz.xyz*xy.x+f.up_grid.xyz*xy.y);
-    let point=ray*(1000.*now.w/now.z)+prev.offset_valid.xyz;
+    let distance=1000.*now.w/now.z;
+    let metric=vec3f(1.,1.,f.right_qz.w);
+    let t=distance/f.sun.w;
+    let n=normalize(f.g_c.xyz/metric+t*ray);
+    let h=(f.g_c.w+t*(2.*dot(f.g_c.xyz,ray)+t*dot(ray,ray*metric)))*(.0005*f.sun.w);
+    let axes=weather_axes();
+    let displacement=axes*layer_flow(n*axes,(h-CLOUD_LOW)/(CLOUD_HIGH-CLOUD_LOW),prev.drift);
+    let point=ray*distance+prev.offset_valid.xyz-displacement;
     let z=dot(prev.forward.xyz,point);
     if z<=0. {return result(now,3.,0.);}
     let pixel_old=vec2f(800.,500.)+prev.right_focal.w/z*vec2f(dot(point,prev.right_focal.xyz),-dot(point,prev.up.xyz));

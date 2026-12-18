@@ -145,7 +145,11 @@ impl Scene {
         };
         crate::startup::mark("grain_weather");
         let grain = map(crate::earth::GRAIN, TextureFormat::Rgba8Unorm, 11);
-        let waves = map(crate::earth::WAVES, TextureFormat::Rg8Unorm, 10);
+        let water = options.water && body.environment.water_m.is_some();
+        let cloudy = options.clouds && body.environment.clouds_km.is_some();
+        // Disabled sampler slots alias the existing grain map. No wave
+        // texture, weather maps, volume, integrals or history for absent layers.
+        let waves = water.then(|| map(crate::earth::WAVES, TextureFormat::Rg8Unorm, 10));
         let repeat = device.create_sampler(&SamplerDescriptor {
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
@@ -155,30 +159,38 @@ impl Scene {
             mipmap_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let fronts = map(crate::earth::FRONTS, TextureFormat::R8Unorm, 12);
-        let weather = map(crate::earth::WEATHER, TextureFormat::Rg8Unorm, 11);
-        let coverage = map(crate::earth::COVERAGE, TextureFormat::R8Unorm, 12);
-        let volume = device
-            .create_texture_with_data(
-                &renderer.queue,
-                &TextureDescriptor {
-                    label: Some("cumulus"),
-                    size: Extent3d {
-                        width: 128,
-                        height: 128,
-                        depth_or_array_layers: 128,
+        let fronts = cloudy.then(|| map(crate::earth::FRONTS, TextureFormat::R8Unorm, 12));
+        let weather = cloudy.then(|| map(crate::earth::BANKS, TextureFormat::Rgba8Unorm, 11));
+        let coverage = cloudy.then(|| {
+            if options.legacy_weather {
+                map(crate::earth::COVERAGE, TextureFormat::R8Unorm, 12)
+            } else {
+                map(crate::earth::TRADES, TextureFormat::Rg8Unorm, 12)
+            }
+        });
+        let volume = cloudy.then(|| {
+            device
+                .create_texture_with_data(
+                    &renderer.queue,
+                    &TextureDescriptor {
+                        label: Some("cumulus"),
+                        size: Extent3d {
+                            width: 128,
+                            height: 128,
+                            depth_or_array_layers: 128,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D3,
+                        format: TextureFormat::R8Unorm,
+                        view_formats: &[],
+                        usage: TextureUsages::TEXTURE_BINDING,
                     },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D3,
-                    format: TextureFormat::R8Unorm,
-                    view_formats: &[],
-                    usage: TextureUsages::TEXTURE_BINDING,
-                },
-                util::TextureDataOrder::LayerMajor,
-                crate::earth::BILLOWS,
-            )
-            .create_view(&Default::default());
+                    util::TextureDataOrder::LayerMajor,
+                    crate::earth::BILLOWS,
+                )
+                .create_view(&Default::default())
+        });
         let [patch, aspect] = region_task
             .and_then(|job| job.join().expect("region decoder"))
             .map(|[color, slope]| {
@@ -201,32 +213,34 @@ impl Scene {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let layer = device
-            .create_texture(&TextureDescriptor {
-                label: Some("cloud integrals"),
-                size: Extent3d {
-                    width: if renderer.reference_samples.is_some() {
-                        WIDTH
-                    } else {
-                        WIDTH / 2
+        let layer = cloudy.then(|| {
+            device
+                .create_texture(&TextureDescriptor {
+                    label: Some("cloud integrals"),
+                    size: Extent3d {
+                        width: if renderer.reference_samples.is_some() {
+                            WIDTH
+                        } else {
+                            WIDTH / 2
+                        },
+                        height: if renderer.reference_samples.is_some() {
+                            HEIGHT
+                        } else {
+                            HEIGHT / 2
+                        },
+                        ..SIZE
                     },
-                    height: if renderer.reference_samples.is_some() {
-                        HEIGHT
-                    } else {
-                        HEIGHT / 2
-                    },
-                    ..SIZE
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                view_formats: &[],
-                usage: TextureUsages::RENDER_ATTACHMENT
-                    | TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::COPY_SRC,
-            })
-            .create_view(&Default::default());
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba16Float,
+                    view_formats: &[],
+                    usage: TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_SRC,
+                })
+                .create_view(&Default::default())
+        });
         let method = options
             .cloud_mode
             .for_pass(renderer.reference_samples.is_some());
@@ -235,27 +249,29 @@ impl Scene {
             method.shader(renderer.reference_samples),
             options.legacy_weather
         );
-        let clouds = Pass::new(
-            device,
-            &[
-                include_str!("../frame.wgsl"),
-                layers,
-                &settings,
-                include_str!("../weather.wgsl"),
-                include_str!("../clouds.wgsl"),
-            ]
-            .concat(),
-            TextureFormat::Rgba16Float,
-            &[
-                uniform.as_entire_binding(),
-                BindingResource::TextureView(&weather),
-                BindingResource::Sampler(&repeat),
-                BindingResource::TextureView(&mesh.depth),
-                BindingResource::TextureView(&coverage),
-                BindingResource::TextureView(&volume),
-                BindingResource::TextureView(&fronts),
-            ],
-        );
+        let clouds = layer.as_ref().map(|_| {
+            Pass::new(
+                device,
+                &[
+                    include_str!("../frame.wgsl"),
+                    layers,
+                    &settings,
+                    include_str!("../weather.wgsl"),
+                    include_str!("../clouds.wgsl"),
+                ]
+                .concat(),
+                TextureFormat::Rgba16Float,
+                &[
+                    uniform.as_entire_binding(),
+                    BindingResource::TextureView(weather.as_ref().unwrap_or(&grain)),
+                    BindingResource::Sampler(&repeat),
+                    BindingResource::TextureView(&mesh.depth),
+                    BindingResource::TextureView(coverage.as_ref().unwrap_or(&grain)),
+                    BindingResource::TextureView(volume.as_ref().unwrap()),
+                    BindingResource::TextureView(fronts.as_ref().unwrap_or(&grain)),
+                ],
+            )
+        });
         crate::startup::mark("cloud_pipeline");
         let pages = pages::Pages::new(
             renderer,
@@ -275,8 +291,10 @@ impl Scene {
             usage: BufferUsages::STORAGE,
         });
         crate::startup::mark("page_tables");
-        let history =
-            (method == CloudMode::History).then(|| cloud::History::new(renderer, &layer, &sampler));
+        let history = layer
+            .as_ref()
+            .filter(|_| method == CloudMode::History)
+            .map(|raw| cloud::History::new(renderer, raw, &sampler, layers));
         let aerial = aerial::Aerial::new(renderer, body, &sun, &sampler);
         let night = night_task
             .and_then(|task| task.join().ok().flatten())
@@ -296,10 +314,14 @@ impl Scene {
             BindingResource::TextureView(&coast),
             BindingResource::Sampler(&repeat),
             BindingResource::TextureView(&slopes),
-            BindingResource::TextureView(&waves),
-            BindingResource::TextureView(&weather),
-            BindingResource::TextureView(history.as_ref().map_or(&layer, |h| &h.output)),
-            BindingResource::TextureView(&coverage),
+            BindingResource::TextureView(waves.as_ref().unwrap_or(&grain)),
+            BindingResource::TextureView(weather.as_ref().unwrap_or(&grain)),
+            BindingResource::TextureView(
+                history
+                    .as_ref()
+                    .map_or(layer.as_ref().unwrap_or(&grain), |h| &h.output),
+            ),
+            BindingResource::TextureView(coverage.as_ref().unwrap_or(&grain)),
             BindingResource::TextureView(&patch),
             BindingResource::TextureView(&aspect),
             BindingResource::Sampler(&oblique),
@@ -309,7 +331,7 @@ impl Scene {
             landcover.as_entire_binding(),
             BindingResource::TextureView(&grain),
             BindingResource::TextureView(&aerial.table),
-            BindingResource::TextureView(&fronts),
+            BindingResource::TextureView(fronts.as_ref().unwrap_or(&grain)),
         ];
         let emission = if let Some(texture) = &night {
             bindings.push(BindingResource::TextureView(texture));
@@ -339,7 +361,7 @@ impl Scene {
             body,
             surface: scene,
             pages: Some(pages),
-            clouds: Some((clouds, layer)),
+            clouds: clouds.zip(layer),
             history,
             sunlight: Some(sun),
             aerial: Some(aerial),

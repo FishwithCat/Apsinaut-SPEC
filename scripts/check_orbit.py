@@ -1,4 +1,4 @@
-"""Test independent M2.5 installs and local failure recovery on Metal."""
+"""Test independent M2.6 installs and local failure recovery on Metal."""
 import csv
 from pathlib import Path
 import shutil
@@ -15,18 +15,18 @@ def check(out):
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         temp = Path(temp).resolve()
-        for name in ("Apsinaut-M2.5-arm64", "Apsinaut-Base-M2.5-arm64"):
+        for name in ("Apsinaut-M2.6-arm64", "Apsinaut-Base-M2.6-arm64"):
             subprocess.run(["unzip", "-q", DIST/(name+".zip"), "-d", temp], check=True)
             folder = temp/name
             subprocess.run(["codesign", "--verify", "--strict", folder/"Apsinaut.app"], check=True)
             subprocess.run(["shasum", "-a", "256", "-c", "SHA256SUMS"], cwd=folder,
                            check=True, stdout=subprocess.DEVNULL)
             print(name, "verified", len((folder/"SHA256SUMS").read_text().splitlines()), flush=True)
-        full = temp/"Apsinaut-M2.5-arm64/Apsinaut.app/Contents"
-        base = temp/"Apsinaut-Base-M2.5-arm64/Apsinaut.app/Contents"
+        full = temp/"Apsinaut-M2.6-arm64/Apsinaut.app/Contents"
+        base = temp/"Apsinaut-Base-M2.6-arm64/Apsinaut.app/Contents"
         external = temp/"external"
         shutil.copytree(base/"Resources/assets", external)
-        subprocess.run(["unzip", "-q", DIST/"Apsinaut-Orbit-M2.5.zip", "-d", external], check=True)
+        subprocess.run(["unzip", "-q", DIST/"Apsinaut-Orbit-M2.6.zip", "-d", external], check=True)
         layer = external/"packs/orbit"
         original = layer/"orbit.aps4"
         # Break one finest page over Honshu, leaving its three parents intact.

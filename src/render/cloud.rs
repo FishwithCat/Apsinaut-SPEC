@@ -102,7 +102,7 @@ fn independent_cloud_references() {
 }
 
 use super::*;
-use bevy_math::DVec3;
+use bevy_math::DVec4;
 
 pub(super) struct History {
     resolve: Pass,
@@ -112,10 +112,12 @@ pub(super) struct History {
     depth: Texture,
     transform: Buffer,
     previous: Option<(Pose, u64, Option<f64>, u64)>,
+    drift: DVec4,
 }
 
 fn compatible(last: Pose, now: Pose, dt: f64) -> bool {
     (0. ..=0.1).contains(&dt)
+        && (dt > 0. || last != now)
         && last.photo == now.photo
         && last.sun.dot(now.sun) > 0.99999
         && last.camera()[2].dot(now.camera()[2]) > 0.998
@@ -123,7 +125,7 @@ fn compatible(last: Pose, now: Pose, dt: f64) -> bool {
 }
 
 impl History {
-    pub fn new(renderer: &Renderer, raw: &TextureView, sampler: &Sampler) -> Self {
+    pub fn new(renderer: &Renderer, raw: &TextureView, sampler: &Sampler, layers: &str) -> Self {
         let device = &renderer.device;
         let create = |format, size, usage| {
             device.create_texture(&TextureDescriptor {
@@ -146,13 +148,15 @@ impl History {
         .create_view(&Default::default());
         let color = create(TextureFormat::Rgba16Float, half, TextureUsages::COPY_DST);
         let depth = create(TextureFormat::Depth32Float, SIZE, TextureUsages::COPY_DST);
-        let transform = buffer(device, 64, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let transform = buffer(device, 80, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let resolve = Pass::new(
             device,
-            concat!(
+            &[
                 include_str!("../frame.wgsl"),
-                include_str!("../history.wgsl")
-            ),
+                layers,
+                include_str!("../history.wgsl"),
+            ]
+            .concat(),
             TextureFormat::Rgba16Float,
             &[
                 renderer.uniform.as_entire_binding(),
@@ -171,6 +175,7 @@ impl History {
             transform,
             resolve,
             previous: None,
+            drift: DVec4::ZERO,
         }
     }
 
@@ -185,6 +190,7 @@ impl History {
         terrain: &Ground,
         p: Pose,
         mode: Mode,
+        drift: DVec4,
     ) {
         let (last, generation, time, cut) = self.previous.unwrap_or((p, 0, None, 0));
         let dt = match (mode.time, time) {
@@ -194,9 +200,8 @@ impl History {
         };
         let shape = terrain.body.shape;
         // Both eyes are expressed in body coordinates before subtraction.
-        // The frozen weather field has exactly zero advection.
-        let wind_mps = DVec3::ZERO;
-        let offset = p.site.ecef(shape) - last.site.ecef(shape) - wind_mps * dt;
+        let offset = p.site.ecef(shape) - last.site.ecef(shape);
+        // Subtract in f64 before projecting onto each pixel's cloud layer.
         let valid = self.previous.is_some()
             && cut == mode.cut
             && generation == terrain.generation
@@ -210,6 +215,7 @@ impl History {
             up.extend(0.),
             forward.extend(0.),
             offset.extend(valid as u8 as f64),
+            drift - self.drift,
         ]
         .map(|v| v.as_vec4().to_array());
         renderer
@@ -228,6 +234,7 @@ impl History {
             self.invalidate();
             return;
         }
+        self.drift = drift;
         self.previous = Some((p, terrain.generation, mode.time, mode.cut));
         encoder.copy_texture_to_texture(
             if matches!(mode.probe, Probe::HistoryStats) {
@@ -252,6 +259,7 @@ impl History {
 fn reject_seeks_turns_and_photo_changes() {
     let p = crate::flight::demo(25.);
     assert!(compatible(p, p, 1. / 30.));
+    assert!(!compatible(p, p, 0.));
     assert!(!compatible(p, p, -0.001));
     assert!(!compatible(p, p, 2.));
     let mut q = p;

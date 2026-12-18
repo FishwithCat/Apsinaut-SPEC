@@ -19,7 +19,8 @@ pub const CHECKPOINTS: &str = "";
 pub const WORLD: &[u8] = asset!("world.png");
 pub const GRAIN: &[u8] = asset!("grain.png");
 pub const WAVES: &[u8] = asset!("waves.png");
-pub const WEATHER: &[u8] = asset!("weather.png");
+pub const BANKS: &[u8] = asset!("banks.png");
+pub const TRADES: &[u8] = asset!("trades.png");
 pub const FRONTS: &[u8] = asset!("fronts.png");
 pub const COVERAGE: &[u8] = asset!("coverage.png");
 pub const BILLOWS: &[u8] = asset!("billows.r8");
@@ -41,6 +42,9 @@ pub struct Options {
     pub imagery: bool,
     pub orbit: bool,
     pub lights: bool,
+    pub clouds: bool,
+    pub water: bool,
+    pub fixed_weather: bool,
     pub legacy_weather: bool,
 }
 impl Default for Options {
@@ -62,6 +66,9 @@ impl Default for Options {
             imagery: true,
             orbit: true,
             lights: true,
+            clouds: true,
+            water: true,
+            fixed_weather: false,
             legacy_weather: false,
         }
     }

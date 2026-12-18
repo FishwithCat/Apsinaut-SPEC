@@ -12,7 +12,7 @@ from region import relief
 from tiles import LAT, LON, NOTICE
 
 
-def windward():
+def windward(*, gradients=False):
     # Downsample the island DEM to ~230 m, then smooth before differentiating.
     h = np.zeros((1024, 1024), np.float32)
     x = (np.arange(1024)+.5-512)*.25
@@ -27,6 +27,8 @@ def windward():
         return np.fft.ifft2(np.fft.fft2(a)*np.exp(-.5*k2*distance**2)).real
     z = blur(h, 3)
     south, east = np.gradient(z, 250.)
+    if gradients:
+        return east, -south
     lift = np.clip((-east+.38*south)/.036, -1, 1)
     # ENE trades: favour rising air below the inversion, suppress the lee
     # and high summits. A compact near-rim cell anchors the two crossings.

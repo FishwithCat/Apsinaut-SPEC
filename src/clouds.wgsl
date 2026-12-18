@@ -31,10 +31,6 @@ fn cloud_height(t:f32,ray:vec3f,r:f32,a:f32,b:f32,c:f32)->f32 {
     return (dot(pos,pos*q)-1.)*(.5*r);
 }
 
-fn profile(y: f32) -> f32 {
-    return smoothstep(0.,.13,y)*(1.-smoothstep(.23,1.,y));
-}
-
 // Optional extra optical depth beyond the first sun probe. The vertical
 // increment uses the ellipsoid gradient at the sample, including far rays.
 fn sun_visibility(p:vec3f, h:f32, sun:vec3f, ray:vec3f, t:f32, footprint:f32)->f32 {
@@ -46,11 +42,12 @@ fn sun_visibility(p:vec3f, h:f32, sun:vec3f, ray:vec3f, t:f32, footprint:f32)->f
         let s=.65+.6*f32(j);
         let y=(h+s*slope-CLOUD_LOW)/(CLOUD_HIGH-CLOUD_LOW);
         if y<=0. || y>=1. {continue;}
-        let pos=p+s*sun;
+        let stationary=p+s*sun;
+        let pos=advect(stationary,y);
         let width=footprint+.12*s;
         let column=profile(y);
-        let bulk=cover(pos,width)+.235*column;
-        tau+=column*smoothstep(.757,.947,bulk+shape(pos,width))*(6.2*.6);
+        let bulk=cover(pos,stationary,width)+.235*column;
+        tau+=extinction(column,bulk+shape(pos,width))*(6.2*.6);
     }
     return exp(-tau);
 }
@@ -153,7 +150,7 @@ fn bounce(direct:f32, density:f32)->f32 {
         // For short cells the half pixel, step filter and sun probe all
         // fit the local coverage atlas. Avoid evaluating the global weather
         // branches and a variable-length loop for one midpoint.
-        if BALANCED && length(eye)<220. && !reference {
+        if BALANCED && length(eye)<170. && !LEGACY_WEATHER && !reference {
             let near_limit = select(10.,16.,STABLE);
             for(var j=0;j<select(32,128,STABLE);j++){
                 let right=min(end,edge);
@@ -165,23 +162,27 @@ fn bounce(direct:f32, density:f32)->f32 {
                 let t=left+.5*step;
                 let h=cloud_height(t,ray,r,a,b,c);
                 let y=(h-CLOUD_LOW)/thickness;
-                let p=eye+t*dir;
+                let stationary=eye+t*dir;
+                let p=advect(stationary,y);
                 let column=profile(y);
-                let bulk=local_cover(p,footprint)+.235*column;
+                let bulk=local_cover(p,stationary,footprint)+.235*column;
                 samples+=1;
                 if bulk>=.55 {
                     let detail=shape(p,footprint);
-                    let density=smoothstep(.757,.947,bulk+detail)*column;
+                    let density=extinction(column,bulk+detail);
                     if density>0. {
                         let mass=(1.-acc.z)*(1.-exp(-density*step*6.2));
-                        let above=p+sun*.29;
-                        let sky=profile((h-CLOUD_LOW+sun.z*.29)/thickness);
+                        let probe=stationary+sun*.29;
+                        let slope=dot(f.g_c.xyz+ray*vec3f(1.,1.,f.right_qz.w)*(t/r), f.sun.xyz);
+                        let level=y+slope*.29/thickness;
+                        let above=advect(probe,level);
+                        let sky=profile(level);
                         let rim=textureSampleLevel(billows,wrap,above/8.,0.).r-.5;
-                        let next=local_cover(above,footprint+.10)+.23*rim;
+                        let next=local_cover(above,probe,footprint+.10)+.23*rim;
                         let block=smoothstep(.684,.875,next+.235*sky)*sqrt(sky);
                         var direct=exp(-3.25*block-1.25*density);
                         var diffuse=.16+.33*y+.07*column+.17*detail;
-                        if SELF_SHADOW {direct*=sun_visibility(p,h,sun,ray,t,footprint);}
+                        if SELF_SHADOW {direct*=sun_visibility(stationary,h,sun,ray,t,footprint);}
                         if MULTI_SCATTER {diffuse+=bounce(direct,density);}
                         acc+=mass*vec4f(diffuse,direct,1.,t);
                     }
@@ -230,13 +231,14 @@ fn bounce(direct:f32, density:f32)->f32 {
                 let t = left+ds*(f32(sub)+.5+jitter*.64*smoothstep(.23,.75,ds))+.5*(step-ds);
                 let h = cloud_height(t,ray,r,a,b,c);
                 let y = (h-CLOUD_LOW)/thickness;
-                let p = eye+t*dir;
-                let base = cover(p,footprint);
+                let stationary = eye+t*dir;
+                let p = advect(stationary,y);
+                let base = cover(p,stationary,footprint);
                 let column = profile(y);
                 let bulk = base+.235*column;
                 if bulk<.55 {continue;}
                 let detail = shape(p,select(footprint,max(pixel_angle*t, min(.88*stride,.16+.012*t)),FILTER_DETAIL));
-                let density = smoothstep(.757,.947,bulk+detail)*column;
+                let density = extinction(column,bulk+detail);
                 if density<=0. {continue;}
                 let weight = (1.-mass)*(1.-exp(-density*step*6.2));
                 mass += weight;
@@ -246,10 +248,13 @@ fn bounce(direct:f32, density:f32)->f32 {
             }
             if mass>0. {
                 let distance = depth_sum/mass;
-                let above = eye+distance*dir+sun*.29;
+                let probe = eye+distance*dir+sun*.29;
                 let h = cloud_height(distance,ray,r,a,b,c);
-                let sky = profile((h-CLOUD_LOW+sun.z*.29)/thickness);
-                var next = cover(above,footprint+.10);
+                let slope = dot(f.g_c.xyz+ray*vec3f(1.,1.,f.right_qz.w)*(distance/r), f.sun.xyz);
+                let level = (h-CLOUD_LOW+select(slope,sun.z,LEGACY_WEATHER)*.29)/thickness;
+                let sky = profile(level);
+                let above = advect(probe,level);
+                var next = cover(above,probe,footprint+.10);
                 if footprint<.65 {
                     let rim = textureSampleLevel(billows,wrap,above/8.,0.).r-.5;
                     next += .23*rim*(1.-smoothstep(.38,.65,footprint));

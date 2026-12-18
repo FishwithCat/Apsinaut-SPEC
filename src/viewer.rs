@@ -281,7 +281,9 @@ impl Viewer {
                     },
                 );
             }
-            KeyY if crate::earth::options().cloud_mode == CloudMode::History => {
+            KeyY if crate::earth::options().clouds
+                && crate::earth::options().cloud_mode == CloudMode::History =>
+            {
                 self.mode.probe = if matches!(self.mode.probe, Probe::HistoryStats) {
                     Probe::Off
                 } else {
@@ -342,11 +344,7 @@ impl Viewer {
         let f = self.app.world().resource::<Flight>();
         let renderer = self.renderer.as_ref().unwrap();
         let surface = self.app.world().non_send_resource::<Surface>();
-        self.mode.time = Some(if f.clock.lighting == Lighting::Manual && f.clock.paused {
-            f.time
-        } else {
-            f.clock.seconds
-        });
+        self.mode.time = Some(f.clock.seconds);
         self.mode.cut = f.cut;
         renderer.draw(f.pose, self.mode, surface);
         self.last_work = [

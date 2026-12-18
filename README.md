@@ -8,6 +8,25 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## M2.6 · 动态天气、海浪与近地轨道云系
+
+[完整应用](dist/Apsinaut-M2.6-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.6-arm64.zip) · [动态天气和海面录像](runs/m26/final/weather.mp4) · [轨道录像](runs/m26/final/route.mp4) · [同机位对照和测试报告](docs/M2.6.md)
+
+| 400 km 大岛上空，同一日照和镜头 | M2.5 | M2.6 |
+|---|---|---|
+| 正下视 | [![旧云场](docs/m26/before-O1.png)](docs/m26/before-O1.png) | [![信风云团和迎风坡](docs/m26/O1.png)](docs/m26/O1.png) |
+
+按 **4** 从 400 km 看云带，按 **2** 查看近景。默认路线的时钟暂停。按反引号启动或暂停时钟，英文单引号加倍，分号减半。两个新演示都先定机位 4 秒，再横移 4 秒。天气演示用 60 倍模拟时间，海面演示用正常速度。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --tour weather --once
+target/release/apsinaut --offline --tour sea --once
+target/release/apsinaut --offline --review weather
+```
+
+`--fixed-weather` 将风、云和波浪固定在历元，可继续改变太阳。`--no-clouds` 关闭云、云影与局部雾，`--no-water` 停用水面材质并保留水位和岸线。与影像和积分模式一样，回放时需另行指定这些开关。天气来自离线程序模拟。动态演示达到了短测帧时预算，穿云和跨海仍超时，运动观感待交互评审。
+
 ## M2.5 · 轨道影像、云系、海洋与夜景
 
 [完整应用](dist/Apsinaut-M2.5-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.5-arm64.zip) · [独立 Orbit 包](dist/Apsinaut-Orbit-M2.5.zip) · [32 秒轨道录像](runs/m25/final/route.mp4) · [昼夜对照与测试报告](docs/M2.5.md)
@@ -60,7 +79,7 @@ target/release/apsinaut --offline --globe --date 2026-03-20T18:00:00Z --time-sca
 | 改用手动日照 | **F** 或方括号 |
 | 暂停、继续或定位轨迹 | 空格控制播放，Page Up 前进 5 秒，Page Down 后退 5 秒，**R** 重播 |
 
-时间参数只用于自由导航和内置往返路线。只给倍率、`--space` 或 `--paused` 时从 2000-01-01T12:00:00Z 开始，`--space` 默认全盘。回放与演示自带时间设置，手动调整时钟或参考系会接管。Tab 切换天体时重置时钟。默认天气固定，夜间城市灯光留给 M2.5。
+时间参数只用于自由导航和内置往返路线。只给倍率、`--space` 或 `--paused` 时从 2000-01-01T12:00:00Z 开始，`--space` 默认全盘。回放与演示自带时间设置，手动调整时钟或参考系会接管。Tab 切换天体时重置时钟。M2.5 已加入夜光，M2.6 起天气和波浪跟随模拟时钟。
 
 ## MVP2 开发版 · 穿云与山脊
 
