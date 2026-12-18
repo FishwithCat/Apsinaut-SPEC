@@ -60,6 +60,18 @@ impl Flight {
         self.track_cut = None;
     }
 
+    pub fn toggle_clock(&mut self) {
+        let resume = self.clock.paused || self.replay_held();
+        if self.track.is_some() {
+            self.take_over();
+        }
+        self.clock.paused = !resume;
+        if resume && self.clock.lighting == Lighting::Manual {
+            self.clock.lighting = Lighting::Date;
+            self.cut += 1;
+        }
+    }
+
     pub fn set_date(&mut self, seconds: f64) {
         self.take_over();
         self.clock.seconds = seconds;

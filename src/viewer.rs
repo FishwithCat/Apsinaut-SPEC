@@ -225,15 +225,13 @@ impl Viewer {
                 }
             }
             Backslash => f.toggle_frame(),
-            Backquote | Semicolon | Quote => {
+            Backquote => f.toggle_clock(),
+            Semicolon | Quote => {
                 if f.track.is_some() {
                     f.take_over();
                 }
-                match key {
-                    Backquote => f.clock.paused = !f.clock.paused,
-                    Semicolon => f.clock.rate = (f.clock.rate * 0.5).max(1.),
-                    _ => f.clock.rate = (f.clock.rate * 2.).min(clock::MAX_RATE),
-                }
+                let factor = if key == Semicolon { 0.5 } else { 2. };
+                f.clock.rate = (f.clock.rate * factor).clamp(1., clock::MAX_RATE);
             }
             PageUp | PageDown => {
                 let t = f.time + if key == PageUp { 5. } else { -5. };

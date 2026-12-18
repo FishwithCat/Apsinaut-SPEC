@@ -5,6 +5,54 @@ fn tick(app: &mut App, seconds: f64) {
     app.update();
 }
 
+#[cfg(feature = "earth-data")]
+#[test]
+fn starting_default_clock_cycles_sunlight_without_stopping_route() {
+    let mut app = simulation(EARTH, None, None);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    assert_eq!(f.clock, Clock::default());
+    f.clock.rate = 7200.;
+    f.toggle_clock();
+    tick(&mut app, 0.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    assert!(f.playing);
+    let up = f.pose.site.enu()[2];
+    assert!(f.pose.sun.dot(up) < 0.);
+    f.toggle_playback();
+    tick(&mut app, 6.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    assert_eq!(f.clock.seconds, 43200.);
+    assert!(f.pose.sun.dot(up) > 0.);
+    assert_eq!(f.pose.sun, f.state.sun);
+    f.toggle_clock();
+    let frozen = (f.clock, f.state, f.cut);
+    tick(&mut app, 6.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    assert_eq!((f.clock, f.state, f.cut), frozen);
+    f.toggle_clock();
+    tick(&mut app, 6.);
+    let f = app.world().resource::<Flight>();
+    assert_eq!(f.clock.seconds, crate::clock::DAY);
+    assert_eq!(f.cut, frozen.2);
+    assert!(f.pose.sun.dot(up) < 0.);
+}
+
+#[test]
+fn starting_clock_takes_over_a_held_replay() {
+    let mut app = simulation(DRY, Some(Track::tour("day", DRY).unwrap()), None);
+    tick(&mut app, 1.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    f.toggle_playback();
+    assert!(f.replay_held());
+    let clock = f.clock;
+    f.toggle_clock();
+    tick(&mut app, 1.);
+    let f = app.world().resource::<Flight>();
+    assert!(!f.playing && !f.replay_held());
+    assert_eq!(f.time, 1.);
+    assert_eq!(f.clock.seconds, clock.seconds + clock.rate);
+}
+
 #[test]
 fn fixed_target_space_pause_and_switch() {
     let mut app = simulation(DRY, None, None);
