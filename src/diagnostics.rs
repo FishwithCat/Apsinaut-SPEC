@@ -5,8 +5,17 @@ use std::{
     io::{BufWriter, Write},
 };
 
-fn elevation(site: Site, level: u8) -> &'static str {
+fn elevation(surface: &Surface, site: Site, level: u8) -> &'static str {
     let (lat, lon) = (site.lat.to_degrees(), site.lon.to_degrees());
+    if let Some(region) = surface.region()
+        && region.margin(site) > 0.
+    {
+        return if region.margin(site) >= region.fade {
+            "GLO-30 DSM 1arcsec HIM1"
+        } else {
+            "GLO-30 / ETOPO blend HIM1"
+        };
+    }
     if !crate::earth::options().regional {
         return "ETOPO 60arcsec ~1850m";
     }
@@ -33,7 +42,7 @@ pub fn inspect(surface: &Surface, renderer: &Renderer, p: Pose, pixel: bevy_math
         };
         let earth = surface.body == EARTH;
         let source = if earth {
-            elevation(site, q.level)
+            elevation(surface, site, q.level)
         } else {
             "procedural"
         };
@@ -77,7 +86,7 @@ fn summit() -> Site {
         h: 7974.,
     }
 }
-fn mountain(t: f64) -> Pose {
+pub(crate) fn mountain(t: f64) -> Pose {
     let target = summit();
     // Local east, north and ellipsoidal height. Reverse the exact curve.
     let t = t.min(20. - t).clamp(0., 10.);
@@ -122,11 +131,28 @@ pub fn everest(
         let mut out = BufWriter::new(File::create("runs/everest.csv")?);
         writeln!(out, "{HEADER}")?;
         let mut stdout = std::io::stdout().lock();
+        let mut motion = BufWriter::new(File::create("runs/terrain-motion.csv")?);
+        writeln!(
+            motion,
+            "frame,level,height_m,agl_m,visible,admitted_bytes,pending,failed"
+        )?;
         terrain.settle(mountain(0.));
         for i in 0..=600 {
             let t = i as f64 / 30.;
             let p = mountain(t);
             terrain.update(p);
+            let q = terrain.query(target).ok_or("missing target")?;
+            writeln!(
+                motion,
+                "{i},{},{:.3},{:.3},{},{},{},{}",
+                q.level,
+                q.height,
+                p.site.h - terrain.ground,
+                terrain.visible.len(),
+                terrain.admitted_bytes,
+                terrain.pending(),
+                terrain.failures()
+            )?;
             renderer.draw(p, Mode::default(), terrain);
             stdout.write_all(&renderer.pixels())?;
             write_sample(&mut out, t, p, EARTH)?;
@@ -190,6 +216,28 @@ pub fn everest(
                 terrain.visible.contains(&(q.key, q.stitch)),
                 renderer.image_at(at).unwrap()
             )?;
+            if level.is_none() {
+                profiles(terrain, name, p)?;
+                for (suffix, mode) in [
+                    (
+                        "no-imagery",
+                        Mode {
+                            no_imagery: true,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "no-shadows",
+                        Mode {
+                            no_shadows: true,
+                            ..Default::default()
+                        },
+                    ),
+                ] {
+                    renderer.draw(p, mode, terrain);
+                    screenshot(renderer, &format!("{name}-{suffix}"))?;
+                }
+            }
             if i == 4 {
                 profiles(terrain, &limit, p)?;
             }
@@ -208,7 +256,7 @@ fn profiles(surface: &Surface, label: &str, p: Pose) -> std::io::Result<()> {
         let mut out = BufWriter::new(File::create(format!("runs/{name}-{label}.csv"))?);
         writeln!(
             out,
-            "offset_m,latitude,longitude,ellipsoid_m,egm2008_m,level,face,x,y,stitch,error_m,screen_x,screen_y,visible_tile"
+            "offset_m,latitude,longitude,ellipsoid_m,egm2008_m,level,face,x,y,stitch,error_m,screen_x,screen_y,visible_tile,vertex_latitude,vertex_longitude,vertex_ellipsoid_m,source"
         )?;
         for j in -100..=100 {
             let d = f64::from(j * 100);
@@ -217,10 +265,21 @@ fn profiles(surface: &Surface, label: &str, p: Pose) -> std::io::Result<()> {
                 .query(site)
                 .ok_or_else(|| std::io::Error::other("missing triangle"))?;
             site.h = q.height;
-            let pixel = p.project(WGS84, site.ecef(WGS84)).unwrap();
+            let pixel = p
+                .project(WGS84, site.ecef(WGS84))
+                .unwrap_or(bevy_math::DVec2::NAN);
+            let at = site.ecef(WGS84);
+            let vertex = WGS84.site(
+                *surface
+                    .tile(q.key)
+                    .points
+                    .iter()
+                    .min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at)))
+                    .unwrap(),
+            );
             writeln!(
                 out,
-                "{d},{:.8},{:.8},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{:.3},{}",
+                "{d},{:.8},{:.8},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{:.3},{},{:.10},{:.10},{:.3},{}",
                 site.lat.to_degrees(),
                 site.lon.to_degrees(),
                 q.height,
@@ -233,7 +292,11 @@ fn profiles(surface: &Surface, label: &str, p: Pose) -> std::io::Result<()> {
                 q.error,
                 pixel.x,
                 pixel.y,
-                surface.visible.contains(&(q.key, q.stitch))
+                surface.visible.contains(&(q.key, q.stitch)),
+                vertex.lat.to_degrees(),
+                vertex.lon.to_degrees(),
+                vertex.h,
+                elevation(surface, site, q.level)
             )?;
         }
     }
@@ -292,4 +355,88 @@ fn diagnostic_datum_wraps_and_covers_poles() {
         assert_eq!(height(-180.), height(180.));
     }
     assert!((crate::earth::undulation(summit()) + 28.426).abs() < 0.01);
+}
+
+#[test]
+fn metric_ridge_normals_and_perspective() {
+    use crate::tiles::*;
+    use bevy_math::DVec3;
+    let key = Key::root(0);
+    // A triangular prism 320 m across, 640 m along, 80 m high.
+    // At the equator +X is up, +Y east, +Z north.
+    let origin = DVec3::X * WGS84.a;
+    let tile = Tile::build(
+        (0..POINTS)
+            .map(|a| {
+                let x = (a % SIDE) as f64 * 10. - 160.;
+                let y = (a / SIDE) as f64 * 20. - 320.;
+                origin + DVec3::new(80. - x.abs() * 0.5, x, y)
+            })
+            .collect(),
+        key,
+    );
+    let mut p = Pose::new(0., 0.);
+    p.site = Site {
+        lat: 0.,
+        lon: 0.,
+        h: 0.,
+    };
+    p.yaw = 0.;
+    p.pitch = 0.;
+    let pattern = indices(0);
+    let (h, n) = tile.ground(WGS84, p.site, &pattern).unwrap();
+    assert!((h - 80.).abs() < 1e-8 && n.x > 0.);
+    for sign in [-1., 1.] {
+        let v = origin + DVec3::new(40., 80. * sign, 100.);
+        let q = WGS84.site(v);
+        let (height, normal) = tile.ground(WGS84, q, &pattern).unwrap();
+        assert!((height - q.h).abs() < 1e-7);
+        assert!(normal.distance(DVec3::new(1., 0.5 * sign, 0.).normalize()) < 1e-9);
+        for angle in [40., 60., 90.] {
+            p.photo.hfov = angle;
+            let scale = 800. / (angle.to_radians() / 2.).tan() / 100.;
+            let pixel = p.project(WGS84, v).unwrap();
+            assert!((pixel.x - 800. - 80. * sign * scale).abs() < 1e-8);
+            assert!((pixel.y - 500. + 40. * scale).abs() < 1e-8);
+            assert!(p.ray(pixel).distance((v - origin).normalize()) < 1e-10);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "earth-data"))]
+#[test]
+fn regional_boundaries_and_alps_share_the_closed_cut() {
+    let mut s = Surface::new(EARTH, Some(&detail_path()));
+    let mut p = mountain(0.);
+    p.pitch = -std::f64::consts::FRAC_PI_2;
+    let r = s.region().unwrap();
+    for (lat, lon) in [
+        (45.8326, 6.8652),
+        (27.988, 86.925),
+        (27.988, r.bounds[0] + 0.02),
+        (27.988, r.bounds[0]),
+        (27.988, r.bounds[0] - 0.12),
+        (27.988, r.bounds[2]),
+        (27.988, 86.925),
+    ] {
+        p.site = Site {
+            lat: f64::to_radians(lat),
+            lon: lon.to_radians(),
+            h: 10000.,
+        };
+        s.update(p);
+        crate::surface::closed(&s);
+        s.settle(p);
+        crate::surface::closed(&s);
+        let q = s.query(p.site).unwrap();
+        assert!(q.normal.dot(p.site.enu()[2]) > 0.);
+        assert!((s.pick(p, CENTER).unwrap().h - q.height).abs() < 1e-4);
+        if lon == 86.925 {
+            assert!(q.level >= 13 && q.height > 8500.)
+        }
+        if lat > 45. {
+            assert_eq!(q.level, 8);
+            assert!(q.height > 3200.)
+        }
+    }
 }

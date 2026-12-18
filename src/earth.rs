@@ -25,6 +25,7 @@ pub const BILLOWS: &[u8] = asset!("billows.r8");
 
 #[derive(Clone)]
 pub struct Options {
+    pub lod: crate::surface::Lod,
     pub cloud_mode: crate::render::CloudMode,
     pub assets: std::path::PathBuf,
     pub cache: std::path::PathBuf,
@@ -40,6 +41,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            lod: Default::default(),
             cloud_mode: Default::default(),
             assets: crate::bodies::detail_path().parent().unwrap().into(),
             cache: std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())

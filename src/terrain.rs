@@ -10,10 +10,14 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cell::RefCell;
 use wgpu::{util::DeviceExt, *};
 
+pub const MOUNTAIN_SPAN: f64 = 22000.;
+pub const MOUNTAIN_DEPTH: f64 = 80000.;
 pub const NEAR_SIZE: u32 = 1536;
 const MAX_ROCKS: usize = 16384;
 
-const SLOTS: usize = 6 + 3 * crate::surface::SPLITS;
+// Keep two complete cuts so a moving frustum need not flush every
+// resident vertex as soon as new shadow casters enter the view.
+const SLOTS: usize = 2 * (6 + 3 * crate::surface::SPLITS);
 const TILE_BYTES: u64 = (POINTS * 16) as u64;
 
 // All tiles use the same origin so two copies of a shared vertex round
@@ -25,10 +29,11 @@ pub fn mesh_origin(shape: Ellipsoid, site: Site, ground: f64) -> DVec3 {
     let clearance = (site.h - ground).max(1.);
     // Once airborne keep the grid on the surface under the observer.
     // A vertical climb then changes the eye uniform, not every vertex.
-    // A 4096 m cell has at most 3.55 km diagonal offset, <0.001 m
-    // f32 rounding at the 512 m transition. Keep orbital origins local.
-    if (512. ..32768.).contains(&clearance) {
-        return (Site { h: ground, ..site }.ecef(shape) / 4096.).round() * 4096.;
+    // At 512 m AGL a 32 km cell adds <2 mm of f32 rounding per
+    // coordinate. Keep the surface anchor through orbital transitions.
+    if clearance >= 512. {
+        let cell = 32768.;
+        return (Site { h: ground, ..site }.ecef(shape) / cell).round() * cell;
     }
     let exponent = (clearance.log2().floor() as i32 + 2).clamp(4, 12);
     let cell = 2f64.powi(exponent);
@@ -135,6 +140,32 @@ impl Mesh {
                 concat!(include_str!("frame.wgsl"), include_str!("terrain.wgsl")).into(),
             ),
         });
+        let vertices = device.create_buffer(&BufferDescriptor {
+            label: Some("terrain vertices"),
+            size: SLOTS as u64 * TILE_BYTES,
+            usage: BufferUsages::COPY_DST | BufferUsages::VERTEX | BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let mut faces_by_mask = Vec::new();
+        // The fragment stage indexes one fixed-size range per stitch mask
+        // using the primitive number within this indexed draw.
+        const TRIANGLES: usize = 2 * crate::tiles::N.pow(2);
+        const { assert!(TRIANGLES == 2048 && POINTS == 1089) };
+        let mut triangles = vec![[0u32; 4]; 16 * TRIANGLES];
+        let patterns = std::array::from_fn(|mask| {
+            let begin = faces_by_mask.len() as u32;
+            let faces = indices(mask);
+            for (i, tri) in faces.as_chunks::<3>().0.iter().enumerate() {
+                triangles[mask * TRIANGLES + i][..3].copy_from_slice(tri);
+            }
+            faces_by_mask.extend(faces.into_iter().map(|i| i as u16));
+            begin..faces_by_mask.len() as u32
+        });
+        let face_indices = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("stitch triangles"),
+            usage: BufferUsages::STORAGE,
+            contents: bytemuck::cast_slice(&triangles),
+        });
         let pipeline = |name: &str, shadow: bool, instanced: bool| {
             let buffers = [
                 VertexBufferLayout {
@@ -186,10 +217,20 @@ impl Mesh {
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                }],
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: vertices.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: face_indices.as_entire_binding(),
+                    },
+                ][..if shadow { 1 } else { 3 }],
             });
             Pipeline { pipeline, group }
         };
@@ -208,15 +249,6 @@ impl Mesh {
                 mapped_at_creation: false,
             })
         };
-        // Every pattern addresses the same 33² vertices. Bind once per pass
-        // and select a range, preserving triangle and tile order.
-        const { assert!(POINTS <= u16::MAX as usize) };
-        let mut faces_by_mask = Vec::new();
-        let patterns = std::array::from_fn(|mask| {
-            let begin = faces_by_mask.len() as u32;
-            faces_by_mask.extend(indices(mask).into_iter().map(|i| i as u16));
-            begin..faces_by_mask.len() as u32
-        });
         let (mut stones, mut faces) = rocks::shape();
         let stone_count = faces.len() as u32;
         rocks::add_tuft(&mut stones, &mut faces);
@@ -225,7 +257,7 @@ impl Mesh {
             shadow: pipeline("shadow", true, false),
             stone: pipeline("stone", false, true),
             stone_shadow: pipeline("stone_shadow", true, true),
-            vertices: stream(SLOTS as u64 * TILE_BYTES),
+            vertices,
             cache: RefCell::default(),
             terrain_indices: upload(BufferUsages::INDEX, bytemuck::cast_slice(&faces_by_mask)),
             patterns,
@@ -248,7 +280,7 @@ impl Mesh {
         queue: &Queue,
         view: &BodyView,
         terrain: Option<&Surface>,
-        shadow_anchor: Option<DVec3>,
+        shadow_anchor: Option<(DVec3, bool)>,
         timer: Option<&QuerySet>,
     ) {
         let shadows = shadow_anchor.is_some();
@@ -361,7 +393,7 @@ impl Mesh {
                     && (k.level < 17
                         || !terrain.is_some_and(|s| s.casts_contact(k, eye, pose.sun))))
                     || (layer == 1
-                        && (k.level < 11
+                        && (k.level < if shadow_anchor.unwrap().1 { 8 } else { 11 }
                             || !terrain
                                 .unwrap()
                                 .casts_far(k, shadow_anchor.unwrap(), pose.sun)))

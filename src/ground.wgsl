@@ -13,9 +13,12 @@ fn fractions(start:u32, stride:u32, cell:vec2f) -> vec4f {
                mix(unpack4x8unorm(vegetation[a+stride]),unpack4x8unorm(vegetation[b+stride]),t.x),t.y);
 }
 
-fn land_cover(deg:vec2f) -> vec4f {
+fn global_cover(deg:vec2f) -> vec4f {
     let xy=(vec2f(deg.x,-deg.y)+vec2f(180.,90.))*7.5-.5;
-    let base=fractions(1u,2700u,vec2f((xy.x+2700.)%2700.,clamp(xy.y,0.,1348.999)));
+    return fractions(1u,2700u,vec2f((xy.x+2700.)%2700.,clamp(xy.y,0.,1348.999)));
+}
+fn land_cover(deg:vec2f) -> vec4f {
+    let base=global_cover(deg);
     for(var i=0u;i<vegetation[0];i++) {
         let start=3645001u+i*1048578u;
         let center=vec2f(bitcast<f32>(vegetation[start]),bitcast<f32>(vegetation[start+1u]));
@@ -98,4 +101,33 @@ fn ground_material(pos:vec3f, up:vec3f, face:vec3f, deg:vec2f, h:f32, base:vec3f
         normal=normalize(face+fade*(bump-dot(bump,face)*face));
     }
     return Lava(max(vec3f(.002),albedo),normal,.88-.45*shore-.15*snow);
+}
+
+// Inferred surface cover. The DSM contains no dated snow or glacier mask.
+// Climate and aspect bias accumulation. Steep rock sheds snow, while
+// shallow high valleys retain ice. No displacement enters the depth pass.
+fn alpine(pos:vec3f, up:vec3f, face:vec3f, deg:vec2f, h:f32, base:vec3f) -> vec3f {
+    let p = f.wave_origin.xyz+pos;
+    let weight=up*up;
+    let pixel=length(pos)*f.offset.w/800.;
+    let lod=log2(max(.01,pixel));
+    let field=strata(p/1024.,weight,lod-2.);
+    let grain=strata(p/256.,weight,lod);
+    let patches=(field.a-.5)*1.8+(grain.a-.5)*.9;
+    let slope=clamp(dot(face,up),0.,1.);
+    let north=normalize(vec3f(0.,0.,1.)-up*up.z);
+    let poleward=dot(face,north)*sign(up.z);
+    let ice_cover=global_cover(deg).w;
+    let line=6150.-3800.*up.z*up.z-230.*ice_cover;
+    let cold=smoothstep(line-350.,line+350.,h+350.*poleward+440.*patches);
+    let ledges=smoothstep(.49,.81,slope+.22*patches+.06*poleward);
+    let snow=cold*ledges;
+    let ice=smoothstep(.88,.99,slope)*smoothstep(line-830.,line-250.,h+190.*patches);
+    let scree=smoothstep(.62,.91,slope)*smoothstep(3900.,4650.,h);
+    var rock=mix(vec3f(.079,.072,.069),vec3f(.22,.182,.15),scree);
+    rock*=.8+.4*grain.x+.28*patches;
+    let glacier=mix(vec3f(.27,.36,.42),vec3f(.58,.69,.74),field.y);
+    let firn=vec3f(.69,.755,.82)*(.89+.18*grain.z);
+    let cover=mix(mix(rock,glacier,ice),firn,snow);
+    return mix(base,cover,smoothstep(3400.,4600.,h)*.94);
 }

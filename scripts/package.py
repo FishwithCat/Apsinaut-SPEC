@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-NAME = "Apsinaut-M1.5-arm64"
+NAME = "Apsinaut-M2.2-arm64"
 
 
 def run(*args):
@@ -88,10 +88,19 @@ def assemble(folder):
         imagery="manifests/region.json", textures="manifests/materials.json",
         sha256={str(p.relative_to(pack)):sha(p) for p in sorted(pack.rglob("*")) if p.is_file()}
     ),indent=2)+"\n")
+    mountain = assets/"packs/himalaya"
+    shutil.copytree(ROOT/"assets/packs/himalaya", mountain)
+    meta = json.loads((mountain/"pack.json").read_text())
+    if meta["version"] != aps4["config"]["version"] or meta["body"] != "earth":
+        raise ValueError("incompatible mountain pack")
+    for name, expected in meta["sha256"].items():
+        if sha(mountain/name) != expected:
+            raise ValueError(name)
+    shutil.copyfile(ROOT/"docs/m20/everest.csv", folder/"everest.csv")
     run("lipo", "-verify_arch", "arm64", binary)
     info = dict(CFBundleIdentifier="app.apsinaut.viewer", CFBundleName="Apsinaut",
                 CFBundlePackageType="APPL", CFBundleExecutable="apsinaut",
-                CFBundleVersion="15", CFBundleShortVersionString="1.5.0",
+                CFBundleVersion="22", CFBundleShortVersionString="2.2.0",
                 NSHighResolutionCapable=True)
     (contents/"Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -118,11 +127,12 @@ def assemble(folder):
     if sha(imagery) != region["outputs"]["hawaii.aps"]:
         raise ValueError("hawaii.aps")
     (folder/"DATA.txt").write_text("\n".join([
-        "Apsinaut M1.5 · WGS84",
+        "Apsinaut M2.2 · WGS84",
         "NASA Earth Observatory Blue Marble Next Generation, July 2004",
         "NOAA NCEI ETOPO 2022, NOAA NGS GEOID12B, NGA EGM2008",
         "USGS 3DEP HI_Volcano_2019_D19, Copernicus GLO-30",
         tiles["attribution"], tiles["coordinates"], aps4["processing"],
+        meta["source"], meta["notice"], meta["license"],
         aps4["coordinates"], "Made with Natural Earth land and lakes v5.1.2 (public domain).",
         "Dead Sea level from Israel Central Bureau of Statistics, December 2021.",
         "ESA WorldCover 2021 v200, class 80 recoded as water near Wenchang.",
@@ -134,9 +144,25 @@ def assemble(folder):
         "See manifests/ for sources, processing and SHA-256. terrain.bin is retired.",
         "Fixed procedural clouds (PCG64 seed 5102019), rock scatter and material detail.\n"
     ]))
-    paths = sorted(p for p in folder.rglob("*") if p.is_file())
+    checksums(folder)
+
+
+def checksums(folder):
+    paths = sorted(p for p in folder.rglob("*") if p.is_file() and p != folder/"SHA256SUMS")
     (folder/"SHA256SUMS").write_text("".join(
         f"{sha(p)}  {p.relative_to(folder)}\n" for p in paths))
+
+
+def archive(folder, name, signed=False):
+    target = folder.parent/(name+".zip")
+    run("ditto", "-c", "-k", "--norsrc", "--keepParent", folder, target)
+    run("unzip", "-tq", target)
+    if signed:
+        with tempfile.TemporaryDirectory(dir=folder.parent) as check:
+            run("unzip", "-q", target, "-d", check)
+            run("codesign", "--verify", "--strict", Path(check)/folder.name/"Apsinaut.app")
+    target.replace(DIST/target.name)
+    print(sha(DIST/target.name),target.name)
 
 
 if __name__ == "__main__":
@@ -145,19 +171,16 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=DIST) as temp:
         folder = Path(temp)/NAME
         assemble(folder)
-        pack = folder/"Apsinaut.app/Contents/Resources/assets/packs"
-        addon = Path(temp)/"Apsinaut-Hawaii-M1.5.zip"
-        run("ditto","-c","-k","--norsrc","--keepParent",pack,addon)
-        run("unzip","-tq",addon)
-        addon.replace(DIST/addon.name)
-        print(sha(DIST/addon.name),addon.name)
-        archive = Path(temp)/(NAME+".zip")
-        # Avoid AppleDouble files being extracted into the signed bundle
-        # by generic ZIP readers. All data is in ordinary files.
-        run("ditto", "-c", "-k", "--norsrc", "--keepParent", folder, archive)
-        run("unzip", "-tq", archive)
-        check = Path(temp)/"extracted"
-        run("unzip", "-q", archive, "-d", check)
-        run("codesign", "--verify", "--strict", check/NAME/"Apsinaut.app")
-        archive.replace(DIST/archive.name)
-        print(sha(DIST/archive.name), archive.name)
+        archive(folder, NAME, signed=True)
+        app = folder/"Apsinaut.app"
+        packs = app/"Contents/Resources/assets/packs"
+        for region in ["hawaii","himalaya"]:
+            staging = Path(temp)/region/"packs"
+            staging.mkdir(parents=True)
+            (packs/region).rename(staging/region)
+            archive(staging, f"Apsinaut-{region.title()}-M2.2")
+        # Keep the empty pack directory to distinguish an installed base
+        # from a cache-only mirror. Sign the base after removing both packs.
+        run("codesign", "--force", "--sign", "-", app)
+        checksums(folder)
+        archive(folder, "Apsinaut-Base-M2.2-arm64", signed=True)

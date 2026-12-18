@@ -15,6 +15,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lod {
+    Adaptive,
+    #[default]
+    Hysteresis,
+    Morph,
+}
+
 pub const SPLITS: usize = 320;
 const CAPACITY: usize = 768;
 // Four vertices of 16 bytes per sample in a sibling group.
@@ -67,6 +75,7 @@ struct View {
     horizon: f64,
     up: DVec3,
     pin: bool,
+    wide_shadows: bool,
     target: Option<DVec3>,
     target_level: u8,
     ahead: Option<DVec3>,
@@ -90,6 +99,7 @@ impl View {
             target: None,
             target_level: ((body.shape.a * 32. / p.site.h.max(1.)).log2().ceil() as u8).max(3),
             ahead: None,
+            wide_shadows: false,
             pin: p.site.h < 11_000.,
         }
     }
@@ -105,7 +115,7 @@ impl View {
             && right.dot(v).abs() <= self.slopes[0] * z + self.margins[0] * r
             && up.dot(v).abs() <= self.slopes[1] * z + self.margins[1] * r
     }
-    fn priority(&self, key: Key, b: &Bounds) -> u32 {
+    fn priority(&self, key: Key, b: &Bounds, retain: bool) -> u32 {
         if !b.branch {
             return 0;
         }
@@ -135,7 +145,9 @@ impl View {
         }
         // Project the measured residual and chord sagitta at the near bound.
         let d = (self.eye.distance(b.center) - b.radius).max(1.);
-        let pixels = self.focal * b.error / d;
+        // Keep the 1.5 px split threshold. Retain the preceding cut
+        // down to 1.2 px, including ties when the split budget is full.
+        let pixels = self.focal * b.error / d * if retain { 1.25 } else { 1. };
         if pixels < 1.5 {
             prefetch()
         } else {
@@ -172,6 +184,7 @@ pub struct Surface {
     correction: f64,
     settling: bool,
     splits: HashSet<Key>,
+    previous_splits: HashSet<Key>,
     pub review_level: Option<u8>,
     pub patterns: [Vec<u32>; 16],
     pub visible: Vec<(Key, usize)>,
@@ -180,6 +193,7 @@ pub struct Surface {
     pub ground: f64,
     pub level: u8,
     frame: u64,
+    lod: Lod,
 }
 
 impl Surface {
@@ -204,6 +218,7 @@ impl Surface {
             correction: 0.,
             failed: HashMap::default(),
             splits: HashSet::default(),
+            previous_splits: HashSet::default(),
             review_level: None,
             patterns: std::array::from_fn(indices),
             visible: Vec::new(),
@@ -212,6 +227,7 @@ impl Surface {
             ground: 0.,
             level: 0,
             frame: 0,
+            lod: crate::earth::options().lod,
         };
         for k in ROOTS.map(Key::root) {
             surface.describe(k, surface.source.summary(k).expect("root summary"))
@@ -224,8 +240,23 @@ impl Surface {
         let center = position(shape, k.direction(N / 2, N / 2), (e.low + e.high) * 0.5);
         let scale = 1. / (1u32 << k.level) as f64;
         let r = shape.a * shape.a / shape.b;
-        let radius =
-            (r + e.high.max(0.)) * std::f64::consts::SQRT_2 * scale + (e.high - e.low) * 0.5;
+        // A rectangular cube patch lies inside the circular cone through
+        // its furthest corner. Bound tangential motion by the maximum
+        // curvature radius times its angle. The component along the
+        // central normal grows no faster than R * integral(sin(angle)).
+        let half_height = (e.high - e.low) * 0.5;
+        let outer = r + e.high.max(0.);
+        let radius = if k.level >= 8 {
+            let up = k.direction(N / 2, N / 2).normalize();
+            let chord_sq = [(0, 0), (0, N), (N, 0), (N, N)]
+                .into_iter()
+                .map(|(i, j)| up.distance_squared(k.direction(i, j).normalize()))
+                .fold(0., f64::max);
+            let angle = 2. * (0.5 * chord_sq.sqrt()).asin();
+            (outer * angle).hypot(half_height + outer * chord_sq * 0.5)
+        } else {
+            outer * std::f64::consts::SQRT_2 * scale + half_height
+        };
         let sag = r * (scale / N as f64).powi(2);
         self.bounds.insert(
             k,
@@ -288,6 +319,10 @@ impl Surface {
                 );
             }
         }
+    }
+
+    pub fn region(&self) -> Option<Region> {
+        self.source.region()
     }
 
     pub fn tile(&self, key: Key) -> &Tile {
@@ -365,9 +400,15 @@ impl Surface {
             && delta.cross(sun).length_squared() <= (11.4 + b.radius).powi(2)
     }
 
-    pub fn casts_far(&self, k: Key, anchor: DVec3, sun: DVec3) -> bool {
+    pub fn casts_far(&self, k: Key, (anchor, mountain): (DVec3, bool), sun: DVec3) -> bool {
         let b = self.draw_bounds(k);
         let delta = b.center - anchor;
+        if mountain {
+            return delta.dot(sun).abs() <= crate::terrain::MOUNTAIN_DEPTH * 0.5 + 1. + b.radius
+                && delta.cross(sun).length_squared()
+                    <= (crate::terrain::MOUNTAIN_SPAN * std::f64::consts::SQRT_2 + 1. + b.radius)
+                        .powi(2);
+        }
         // Circumscribe the 4400 m square and allow a metre for GPU roundoff.
         delta.dot(sun).abs() <= 4097. + b.radius
             && delta.cross(sun).length_squared() <= (3113. + b.radius).powi(2)
@@ -393,8 +434,9 @@ impl Surface {
             }
         } else if view.visible(&self.draw_bounds(k)) {
             self.visible.push((k, self.mask(k)));
-        } else if k.level >= 11
-            && view.eye.distance(self.bounds[&k].center) < 5200. + self.draw_bounds(k).radius
+        } else if k.level >= (if view.wide_shadows { 8 } else { 11 })
+            && view.eye.distance(self.bounds[&k].center)
+                < (if view.wide_shadows { 76000. } else { 5200. }) + self.draw_bounds(k).radius
         {
             self.casters.push((k, self.mask(k)));
         }
@@ -584,6 +626,7 @@ impl Surface {
         .flatten();
         self.previous = Some(view.up);
         self.wanted.clear();
+        std::mem::swap(&mut self.splits, &mut self.previous_splits);
         self.splits.clear();
         // Force the target branch for offline comparisons, retaining the
         // ordinary balanced split and parent fallback everywhere else.
@@ -594,22 +637,35 @@ impl Surface {
                 }
             }
         }
+        let score = |s: &Self, k| {
+            let retain = !s.settling && s.lod != Lod::Adaptive && s.previous_splits.contains(&k);
+            view.priority(k, &s.bounds[&k], retain)
+        };
         let mut heap = BinaryHeap::new();
         for k in ROOTS.map(Key::root) {
-            heap.push((view.priority(k, &self.bounds[&k]), k));
+            heap.push((score(self, k), k));
         }
+        let mut drawn = None;
         while let Some((priority, k)) = heap.pop() {
             if priority == 0 || self.splits.len() >= SPLITS {
                 break;
             }
+            // A forecast may request descendants but must never promote
+            // them on screen. All normal priorities sort above prefetch.
+            if priority == 1 && drawn.is_none() {
+                drawn = Some(self.splits.clone());
+            }
             if self.split(k) {
                 for c in k.children() {
-                    let score = view.priority(c, &self.bounds[&c]);
+                    let score = score(self, c);
                     if score > 0 {
                         heap.push((score, c))
                     }
                 }
             }
+        }
+        if let Some(cut) = drawn {
+            self.splits = cut;
         }
         self.pipeline
             .schedule(self.body.layer, self.generation, &self.wanted);
@@ -628,6 +684,10 @@ impl Surface {
             self.bounds
                 .retain(|k, _| k.level == 0 || self.cache.contains_key(&k.parent()));
         }
+        self.transition.clear();
+        if self.lod == Lod::Morph && self.review_level.is_none() {
+            self.morph(&view)
+        }
         self.blend(pose.site, old);
         if let Some(sample) = self.query(pose.site) {
             self.ground = sample.height;
@@ -635,8 +695,12 @@ impl Surface {
         }
     }
 
+    pub fn wide_shadows(&self, site: Site) -> bool {
+        self.region().is_some_and(|r| r.margin(site) > -0.3) && site.h - self.ground < 24000.
+    }
     pub fn reproject(&mut self, pose: Pose) {
-        let view = View::new(self.body, pose);
+        let mut view = View::new(self.body, pose);
+        view.wide_shadows = self.wide_shadows(pose.site);
         self.visible.clear();
         self.casters.clear();
         for root in ROOTS.map(Key::root) {
@@ -644,11 +708,45 @@ impl Surface {
         }
     }
 
+    // Experimental comparison. Only move new interior samples toward
+    // their parent triangle. Every edge and inherited vertex stays fixed.
+    fn morph(&mut self, view: &View) {
+        for &key in &self.splits {
+            let b = &self.bounds[&key];
+            let d = (view.eye.distance(b.center) - b.radius).max(1.);
+            let weight = ((view.focal * b.error / d - 1.2) / 0.6).clamp(0., 1.);
+            if weight >= 1. || !view.visible(b) || (view.pin && Key::at(view.up, key.level) == key)
+            {
+                continue;
+            }
+            for k in key.children() {
+                if self.splits.contains(&k) {
+                    continue;
+                }
+                let mut tile = self.tile(k).clone();
+                for j in 1..N {
+                    for i in 1..N {
+                        let stride = match (i % 2, j % 2) {
+                            (0, 0) => continue,
+                            (1, 0) => 1,
+                            (0, 1) => SIDE,
+                            _ if (i / 2 + j / 2) % 2 == 0 => SIDE + 1,
+                            _ => SIDE - 1,
+                        };
+                        let a = j * SIDE + i;
+                        let parent = (tile.points[a - stride] + tile.points[a + stride]) * 0.5;
+                        tile.points[a] = parent.lerp(tile.points[a], weight);
+                    }
+                }
+                self.transition.insert(k, tile);
+            }
+        }
+    }
+
     // Carry a vertical correction over the contact patch while a finer
     // mesh arrives. Use the same ECEF function on both copies of every
     // boundary vertex. Queries, picking and Metal share these exact vertices.
     fn blend(&mut self, site: Site, old: Option<SurfaceQuery>) {
-        self.transition.clear();
         let Some(old) = old else {
             self.correction = 0.;
             return;
@@ -756,7 +854,7 @@ impl Surface {
         }
         let mut view = View::new(self.body, p);
         view.target = self.target.map(|s| s.enu()[2]);
-        q.level + u8::from(view.priority(q.key, &self.bounds[&q.key]) > 0)
+        q.level + u8::from(view.priority(q.key, &self.bounds[&q.key], false) > 0)
     }
 
     pub fn cached(&self) -> usize {
@@ -870,6 +968,29 @@ mod tests {
                 -90. => assert!((2700.0..2900.).contains(&s.ground)),
                 _ => (),
             }
+        }
+    }
+
+    #[cfg(feature = "earth-data")]
+    #[test]
+    fn mountain_transitions_keep_picking_on_a_closed_cut() {
+        use crate::diagnostics::mountain;
+        for lod in [Lod::Adaptive, Lod::Hysteresis, Lod::Morph] {
+            let mut s = Surface::new(EARTH, Some(&detail_path()));
+            s.lod = lod;
+            s.settle(mountain(0.));
+            let mut changing = false;
+            for i in 0..=40 {
+                let p = mountain(f64::from(i) * 0.5);
+                s.update(p);
+                closed(&s);
+                assert!(s.ground < p.site.h);
+                assert!(s.admitted_bytes <= 2 << 20);
+                let hit = s.pick(p, CENTER).unwrap();
+                assert!((s.query(hit).unwrap().height - hit.h).abs() < 0.01);
+                changing |= !s.transition.is_empty() && p.site.h > 11000.;
+            }
+            assert_eq!(changing, lod == Lod::Morph);
         }
     }
 

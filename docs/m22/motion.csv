@@ -1,0 +1,4 @@
+mode,level_changes,max_step_m,min_agl_m,max_admitted_bytes
+hysteresis,4,14.277,1577.348,1463616
+adaptive,6,27.893,1577.348,1115136
+morph,4,9.57,1577.348,1463616

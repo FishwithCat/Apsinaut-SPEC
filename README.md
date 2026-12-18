@@ -10,7 +10,11 @@
 
 ## MVP2 开发版 · 穿云与山脊
 
-[实施计划](PLAN-MVP2.md) · [M2.0 固定轨迹和珠峰剖面](docs/M2.0.md) · [M2.1 稳定性、启动与性能](docs/M2.1.md)
+[实施计划](PLAN-MVP2.md) · [M2.0 固定轨迹和珠峰剖面](docs/M2.0.md) · [M2.1 稳定性、启动与性能](docs/M2.1.md) · [M2.2 地形实测](docs/M2.2.md) · [珠峰滑动对照与剖面](docs/m22/index.html)
+
+[M2.2 完整应用](dist/Apsinaut-M2.2-arm64.zip)包含夏威夷和喜马拉雅。解压后在应用所在目录运行 `./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once`，或按 **J** 输入 `27.988,86.925`。独立的[基础版](dist/Apsinaut-Base-M2.2-arm64.zip)、[喜马拉雅包](dist/Apsinaut-Himalaya-M2.2.zip)和[夏威夷包](dist/Apsinaut-Hawaii-M2.2.zip)可按[说明](docs/M2.2.md)组合。归档在本机，其他工作区用 `python3 scripts/package.py` 构建。应用采用本机 ad hoc 签名，未公证。
+
+喜马拉雅包覆盖珠峰及周边约 46 × 50 km，采用 Copernicus GLO-30 地表模型。冰川和雪盖是程序化推断。加 `--no-detail` 同时停用两处增强。默认 `--terrain-lod hysteresis`，可用 `adaptive` 和 `morph` 比较换级。用 `--review bench --segments mountain` 单测 20 秒山地往返，保留旧版 `all` 的时长。
 
 从源码构建，使用本地资产即可复现。默认使用 [`stable` 穿云采样](docs/M2.1-flicker.md)。用 `--cloud-mode balanced` 复现修复前的画面，`--cloud-mode baseline` 复现 M2.0，`--cloud-mode history` 试验重投影。另有三个独立实验，`--cloud-mode density` 增加近景密度细节，`shadow` 加深云体自阴影，`scatter` 近似二次散射。回放时按空格暂停，按 **K** 在终端读取相机和指针位置，按 **N** 查看云采样诊断，历史模式下按 **Y** 查看拒绝原因。再按同一诊断键恢复。按 **M** 查看地形网格。
 

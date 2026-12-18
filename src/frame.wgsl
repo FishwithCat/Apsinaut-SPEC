@@ -14,6 +14,8 @@ struct Frame {
     mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres; w: base image only
     weather: vec4f, // clouds enabled, exposure multiplier, calibration, offline probe
     shadow_origin: vec4f, // w: adaptive daylight integration
+    bounds: vec4f, // regional terrain west, south, east, north
+    mountain: vec4f, // material fade in degrees, far half-span, depth, AGL
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const NEAR = 0.1;
@@ -24,8 +26,8 @@ fn light_clip(p: vec3f, far: bool) -> vec4f {
     let q = select(p,p+f.shadow_origin.xyz,far);
     let xy = vec2f(dot(q,f.light_x.xyz),dot(q,f.light_y.xyz));
     let snap = vec2f(f.light_x.w,f.light_y.w);
-    let uv = select((xy+snap)/8.,xy/2200.,far);
-    let z = dot(q,f.sun.xyz)/select(128.,8192.,far);
+    let uv = select((xy+snap)/8.,xy/f.mountain.y,far);
+    let z = dot(q,f.sun.xyz)/select(128.,f.mountain.z,far);
     return vec4f(uv,0.5+z,1.);
 }
 

@@ -259,7 +259,107 @@ impl Network {
     }
 }
 
+// Sparse extension to an installed DEM. Validate all replacement grids
+// together before exposing any new edge. Below L8, a corrupt page or
+// sibling leaves its verified regional parent in the cut.
+struct Extension {
+    data: File,
+    roots: rustc_hash::FxHashMap<Key, (Entry, Tile)>,
+    region: Region,
+}
+
+impl Extension {
+    fn open(path: &Path, shape: Ellipsoid, version: u32) -> io::Result<Self> {
+        let (data, crc) = file(path, b"HIM1", version)?;
+        let mut size = [0; 4];
+        data.read_exact_at(&mut size, HEADER)?;
+        let len = word(&size) as usize;
+        if !(86..=40 + 256 * (6 + ROW)).contains(&len) || !(len - 40).is_multiple_of(6 + ROW) {
+            return Err(invalid());
+        }
+        let table = checked(&data, HEADER + 4, len, crc)?;
+        let [west, south, east, north, fade] = std::array::from_fn(|i| {
+            f64::from_le_bytes(table[i * 8..i * 8 + 8].try_into().unwrap())
+        });
+        if !(-180. ..east).contains(&west)
+            || east > 180.
+            || !(-90. ..north).contains(&south)
+            || north > 90.
+            || !(fade > 0. && 2. * fade <= (north - south).min(east - west))
+        {
+            return Err(invalid());
+        }
+        let mut roots = rustc_hash::FxHashMap::default();
+        for record in table[40..].as_chunks::<{ 6 + ROW }>().0 {
+            let key = Key {
+                face: record[0],
+                level: record[1],
+                x: u16::from_le_bytes([record[2], record[3]]) as u32,
+                y: u16::from_le_bytes([record[4], record[5]]) as u32,
+            };
+            if key.face >= 6 || key.level > 8 || key.x.max(key.y) >= 1 << key.level {
+                return Err(invalid());
+            }
+            let [e] = directory(&record[6..], key.level, true)?;
+            if (key.level == 8) != e.summary.branch || roots.contains_key(&key) {
+                return Err(invalid());
+            }
+            let tile = decode(shape, key, &checked(&data, e.offset, e.len, e.crc)?)?;
+            roots.insert(key, (e, tile));
+        }
+        Ok(Self {
+            data,
+            roots,
+            region: Region {
+                bounds: [west, south, east, north],
+                fade,
+            },
+        })
+    }
+
+    fn entry(&self, key: Key) -> io::Result<Option<Entry>> {
+        if key.level < 8 || key.level > 20 {
+            return Ok(None);
+        }
+        let shift = key.level - 8;
+        let root = Key {
+            level: 8,
+            x: key.x >> shift,
+            y: key.y >> shift,
+            ..key
+        };
+        let Some(&(mut e, _)) = self.roots.get(&root) else {
+            return Ok(None);
+        };
+        for bit in (0..shift).rev() {
+            let page = self.children(e, key.level - bit)?;
+            e = page[(((key.y >> bit) & 1) * 2 + ((key.x >> bit) & 1)) as usize];
+        }
+        Ok(Some(e))
+    }
+
+    fn children(&self, e: Entry, level: u8) -> io::Result<[Entry; 4]> {
+        if !e.summary.branch {
+            return Err(ErrorKind::NotFound.into());
+        }
+        directory(&checked(&self.data, e.page, 4 * ROW, e.check)?, level, true)
+    }
+
+    fn summary(&self, k: Key, mut s: Summary) -> Summary {
+        if let Some((e, _)) = self.roots.get(&k) {
+            if k.level == 8 {
+                return e.summary;
+            }
+            s.low = s.low.min(e.summary.low);
+            s.high = s.high.max(e.summary.high);
+            s.error = s.error.max(s.high - s.low);
+        }
+        s
+    }
+}
+
 pub struct Aps4 {
+    extension: Option<Arc<Extension>>,
     shape: Ellipsoid,
     roots: [Entry; 6],
     index: File,
@@ -277,6 +377,20 @@ impl Aps4 {
         detail: bool,
         options: &Options,
     ) -> io::Result<Self> {
+        let extension = if detail {
+            let path = options.assets.join("packs/himalaya/terrain.aps4");
+            match Extension::open(&path, shape, version) {
+                Ok(pack) => Some(Arc::new(pack)),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => {
+                    eprintln!("{}: {e}, using global terrain", path.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let detail = detail && options.regional;
         let (index, crc) = file(&options.assets.join("earth.aps4"), b"ROOT", version)?;
         let roots = directory(&checked(&index, HEADER, 6 * ROW, crc)?, 0, detail)?;
         for (face, entry) in roots.iter().enumerate() {
@@ -286,6 +400,7 @@ impl Aps4 {
         Ok(Self {
             shape,
             version,
+            extension,
             roots,
             index,
             detail,
@@ -329,12 +444,35 @@ impl Aps4 {
 }
 
 impl TileSource for Aps4 {
+    fn region(&self) -> Option<Region> {
+        self.extension.as_ref().map(|p| p.region)
+    }
     fn summary(&self, key: Key) -> Option<Summary> {
+        if let Some(pack) = &self.extension {
+            if let Some(entry) = pack.entry(key).ok()? {
+                return Some(entry.summary);
+            }
+            if pack.roots.contains_key(&key) {
+                return Some(pack.summary(key, self.entry(key).ok()?.summary));
+            }
+        }
         self.entry(key)
             .ok()
             .map(|e| grid_summary(self.base, key, e.summary))
     }
     fn read(&self, key: Key) -> io::Result<Tile> {
+        if let Some(pack) = &self.extension {
+            if let Some((_, tile)) = pack.roots.get(&key) {
+                return Ok(tile.clone());
+            }
+            if let Some(e) = pack.entry(key)? {
+                return decode(
+                    self.shape,
+                    key,
+                    &checked(&pack.data, e.offset, e.len, e.crc)?,
+                );
+            }
+        }
         let entry = self.entry(key)?;
         let read = |f: &File| checked(f, entry.offset, entry.len, entry.crc);
         let data = if key.level <= 6 {
@@ -346,6 +484,28 @@ impl TileSource for Aps4 {
         decode_grid(self.base, self.shape, key, &data)
     }
     fn fetch(self: Arc<Self>, key: Key, cancel: Arc<AtomicBool>) -> io::Result<Work> {
+        if let Some(pack) = &self.extension
+            && let Some(e) = pack.entry(key)?
+        {
+            let entries = pack.children(e, key.level + 1)?;
+            let pack = pack.clone();
+            let shape = self.shape;
+            return Ok(Work::Local(Box::new(move || {
+                let tile = |i: usize| {
+                    let e = entries[i];
+                    decode(
+                        shape,
+                        key.children()[i],
+                        &checked(&pack.data, e.offset, e.len, e.crc)?,
+                    )
+                };
+                Ok(Group {
+                    tiles: [tile(0)?, tile(1)?, tile(2)?, tile(3)?],
+                    summaries: entries.map(|e| e.summary),
+                    _pin: None,
+                })
+            })));
+        }
         let parent = self.entry(key)?;
         let entries = self.page(parent, key.level + 1)?;
         let start = entries[0].offset;
@@ -366,13 +526,23 @@ impl TileSource for Aps4 {
         };
         let shape = self.shape;
         let base = self.base;
+        let extension = self.extension.clone();
         let ready = move |bytes: Vec<u8>, pin: Option<Arc<()>>| -> Decode {
+            let extension = extension.clone();
             Box::new(move || {
-                let tile = |i| decode_grid(base, shape, key.children()[i], &bytes[block(i)]);
+                let tile = |i| {
+                    let k = key.children()[i];
+                    if let Some((_, tile)) = extension.as_ref().and_then(|p| p.roots.get(&k)) {
+                        return Ok(tile.clone());
+                    }
+                    decode_grid(base, shape, k, &bytes[block(i)])
+                };
                 Ok(Group {
                     tiles: [tile(0)?, tile(1)?, tile(2)?, tile(3)?],
                     summaries: std::array::from_fn(|i| {
-                        grid_summary(base, key.children()[i], entries[i].summary)
+                        let k = key.children()[i];
+                        let s = grid_summary(base, k, entries[i].summary);
+                        extension.as_ref().map_or(s, |p| p.summary(k, s))
                     }),
                     _pin: pin,
                 })
@@ -512,4 +682,43 @@ mod tests {
         assert!(Aps4::open(WGS84, version, false, &options).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(all(test, feature = "earth-data"))]
+#[test]
+fn extension_rejects_bad_roots_and_keeps_parent_on_sibling_damage() {
+    use crate::bodies::{EARTH, WGS84};
+    let path = Options::default()
+        .assets
+        .join("packs/himalaya/terrain.aps4");
+    let version = EARTH.layer.version;
+    let pack = Extension::open(&path, WGS84, version).unwrap();
+    assert!(Extension::open(&path, WGS84, version + 1).is_err());
+    let (&key, (parent, _)) = pack.roots.iter().find(|(k, _)| k.level == 8).unwrap();
+    let child = pack.children(*parent, 9).unwrap()[2];
+    let temp = std::env::temp_dir().join(format!("apsinaut-him1-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    let copy = temp.join("terrain.aps4");
+    std::fs::copy(path, &copy).unwrap();
+    let f = File::options().read(true).write(true).open(&copy).unwrap();
+    let flip = |offset| {
+        let mut byte = [0];
+        f.read_exact_at(&mut byte, offset).unwrap();
+        f.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+    };
+    flip(child.offset);
+    let mut source = Aps4::open(WGS84, version, true, &Options::default()).unwrap();
+    source.extension = Some(Arc::new(Extension::open(&copy, WGS84, version).unwrap()));
+    let source = Arc::new(source);
+    let Work::Local(decode) = source.clone().fetch(key, Arc::default()).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(decode(),Err(e) if e.kind()==ErrorKind::InvalidData));
+    assert!(source.read(key).is_ok());
+    flip(parent.offset);
+    assert!(Extension::open(&copy, WGS84, version).is_err());
+    flip(parent.offset);
+    flip(20);
+    assert!(Extension::open(&copy, WGS84, version).is_err());
+    std::fs::remove_dir_all(temp).unwrap();
 }

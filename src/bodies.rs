@@ -218,7 +218,7 @@ impl BodyDefinition {
                     match crate::aps4::Aps4::open(
                         self.shape,
                         self.layer.version,
-                        path.is_some() && options.regional,
+                        path.is_some(),
                         options,
                     ) {
                         Ok(pack) => return std::sync::Arc::new(pack),

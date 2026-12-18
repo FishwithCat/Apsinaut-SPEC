@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-const SEGMENTS: [(&str, usize); 11] = [
+const SEGMENTS: [(&str, usize); 12] = [
     ("A1", 8),
     ("A2", 8),
     ("up", 10),
@@ -19,6 +19,7 @@ const SEGMENTS: [(&str, usize); 11] = [
     ("top", 4),
     ("turn", 3),
     ("return", 4),
+    ("mountain", 20),
 ];
 
 fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
@@ -53,6 +54,7 @@ fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
         }
         "O1" => preset(EARTH, 4),
         "scan" => scan.sample(t),
+        "mountain" => crate::diagnostics::mountain(t),
         _ => unreachable!(),
     }
 }
@@ -139,7 +141,9 @@ pub fn run(
             SEGMENTS
                 .iter()
                 .copied()
-                .filter(|(s, _)| list == "all" || list.split(',').any(|v| v == *s))
+                .filter(|(s, _)| {
+                    (list == "all" && *s != "mountain") || list.split(',').any(|v| v == *s)
+                })
                 .collect()
         },
     );
@@ -328,7 +332,7 @@ fn atlas(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::
     let mut out = BufWriter::new(File::create("runs/atlas.csv")?);
     writeln!(
         out,
-        "site,latitude,longitude,height_m,ground_m,cover,level,tiles,cut_crc,ready,wanted,failed,first_ms,full_ms,source,base_crc,hd_crc,mesh_crc"
+        "site,latitude,longitude,height_m,ground_m,cover,level,tiles,cut_crc,ready,wanted,failed,first_ms,full_ms,source,base_crc,hd_crc,mesh_crc,arrival_crc"
     )?;
     for (name, lat, lon, h) in [
         ("fuji", 35.3606_f64, 138.7274_f64, 12000.),
@@ -366,13 +370,15 @@ fn atlas(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::
             screenshot(renderer, &format!("{name}-{suffix}"))?;
             Ok(crc32fast::hash(&renderer.pixels()))
         };
-        let base = capture(
-            "base",
-            Mode {
-                base_image: true,
-                ..Default::default()
-            },
-        )?;
+        // Keep the first frame after a long jump as a separate regression
+        // sample. Compare imagery on a stationary cut from both directions.
+        let base_mode = Mode {
+            base_image: true,
+            ..Default::default()
+        };
+        let arrival = capture("arrival", base_mode)?;
+        let base = capture("base", base_mode)?;
+        assert_eq!(arrival, base, "stationary first frame changed at {name}");
         let start = Instant::now();
         let mut first = None;
         let status = loop {
@@ -388,6 +394,8 @@ fn atlas(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::
         };
         let elapsed = start.elapsed().as_secs_f64() * 1000.;
         let hd = capture("hd", Mode::default())?;
+        let back = capture("back", base_mode)?;
+        assert_eq!(base, back, "base imagery changed after toggling at {name}");
         let mesh = capture(
             "mesh",
             Mode {
@@ -414,7 +422,7 @@ fn atlas(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::
         );
         writeln!(
             out,
-            "{name},{lat},{lon},{h},{:.4},{:?},{},{},{:08x},{},{},{},{:.2},{elapsed:.2},{},{base:08x},{hd:08x},{mesh:08x}",
+            "{name},{lat},{lon},{h},{:.4},{:?},{},{},{:08x},{},{},{},{:.2},{elapsed:.2},{},{base:08x},{hd:08x},{mesh:08x},{arrival:08x}",
             query.height,
             query.cover,
             query.level,

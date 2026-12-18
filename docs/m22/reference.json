@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-18",
+  "inputs": [
+    {
+      "name": "15s.tif",
+      "url": "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/15s/15s_surface_elev_gtif/ETOPO_2022_v1_15s_N30E075_surface.tif",
+      "bytes": 30871200,
+      "sha256": "cbb763175d331ed0222da35f357d3837aa8218aeda72e586974ef2a53f9027d4"
+    },
+    {
+      "name": "egm96.tif",
+      "url": "https://cdn.proj.org/us_nga_egm96_15.tif",
+      "bytes": 2710815,
+      "sha256": "db493027562c9b004d7220fa881f5603adada4e1c5029b933fa7de4547b0e78d"
+    },
+    {
+      "name": "N27.hgt.gz",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N27/N27E086.hgt.gz",
+      "bytes": 18934204,
+      "sha256": "0e95b43508321ee2b3d9454797130bf1c972737377eff4cb07b4cf912138aad1"
+    },
+    {
+      "name": "N28.hgt.gz",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N28/N28E086.hgt.gz",
+      "bytes": 16133363,
+      "sha256": "492bbef252dc022aa91d7a80d0f1bd913c69b86cc57157e251f77549f1260f0c"
+    }
+  ],
+  "etopo": "NOAA NCEI ETOPO 2022 surface, 15 arcsec cells, EGM2008, public domain",
+  "geoid": "NGA EGM96 15 arcmin, public domain",
+  "skadi": "Mapzen terrain tiles, SRTM composite, WGS84, EGM96 metres, 1 arcsec nodes. Reference only.",
+  "attribution": "https://github.com/tilezen/joerd/blob/master/docs/attribution.md",
+  "processing": "Bilinear H96 + N96 - N08. No missing nodes on either transect."
+}

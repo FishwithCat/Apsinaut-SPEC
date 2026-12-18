@@ -33,7 +33,7 @@ const USAGE: &str =
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
 apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|views|bench|movie|errors|errors16|ablate|reference
-[--segments all|up,down,...] [--timeline]
+[--terrain-lod adaptive|hysteresis|morph] [--segments all|up,down,mountain,...] [--timeline]
 [--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
 apsinaut --tour sunset|scan [--once]
@@ -79,6 +79,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--timeline" => startup::start(entered),
+            "--terrain-lod" => {
+                options.lod = match args.next().as_deref() {
+                    Some("adaptive") => surface::Lod::Adaptive,
+                    Some("hysteresis") => surface::Lod::Hysteresis,
+                    Some("morph") => surface::Lod::Morph,
+                    _ => return Err(USAGE.into()),
+                };
+            }
             "--cloud-mode" => {
                 options.cloud_mode = render::CloudMode::parse(&args.next().ok_or(USAGE)?)?
             }
@@ -188,14 +196,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     stream::STATS.store(options.stats, std::sync::atomic::Ordering::Relaxed);
     // An absent installed pack falls back to global terrain. A flat
     // mirror or cache-only layout is still supported for streaming.
-    let pack = options.assets.join("packs/hawaii");
+    let pack = options.region_dir();
+    options.regional = detail;
     if options.assets.join("packs").is_dir()
         && !pack.join("detail.aps4").is_file()
         && options.remote.is_none()
     {
-        detail = false;
+        options.regional = false;
     }
-    options.regional = detail;
     options.imagery = imagery;
     let detail = detail.then(|| options.region_dir().join("detail.tiles"));
     earth::OPTIONS.set(options).ok().expect("launch options");

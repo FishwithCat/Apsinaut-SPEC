@@ -267,6 +267,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             albedo = albedo*(1.-feather*sample.a)+feather*.25*sample.rgb;
             slope = textureSampleGrad(aspect,oblique,ortho_uv,du,dv).rg*2.-1.;
         }
+        if f.mesh_eye.w==2. {albedo=vec3f(.32);}
         var surface = n;
         var ao = 1.;
         var shade = 1.;
@@ -282,6 +283,14 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
                 let east = normalize(vec3f(-n.y,n.x,0.));
                 let measured = east*slope.x+cross(n,east)*slope.y+n*sqrt(max(.001,1.-dot(slope,slope)));
                 surface = normalize(mix(surface,measured,feather*smoothstep(2400.,4200.,distance)));
+            }
+            if f.mountain.x>0. && dist<140000. {
+                let margin=min(deg-f.bounds.xy,f.bounds.zw-deg);
+                let weight=smoothstep(0.,f.mountain.x,min(margin.x,margin.y))
+                    *(1.-smoothstep(48000.,140000.,dist));
+                if weight>0. {
+                    albedo=mix(albedo,alpine(pos,n,surface,deg,h,albedo),weight);
+                }
             }
             let basalt_weight=select(0.,1.-smoothstep(2150.,3500.,distance),regional);
             let near=1.-smoothstep(330.,1450.,dist);

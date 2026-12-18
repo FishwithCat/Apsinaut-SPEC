@@ -120,10 +120,10 @@ def heights(lat, lon, *, regional=True):
     return np.rint(h*10).astype("<i4")
 
 
-def coords(face, level, x, y):
-    scale = 2. / (N << level)
-    u = ((x[:,None,None]*N + np.arange(N+1))*scale-1)
-    v = ((y[:,None,None]*N + np.arange(N+1)[:,None])*scale-1)
+def coords(face, level, x, y, cells=N):
+    scale = 2. / (cells << level)
+    u = ((x[:,None,None]*cells + np.arange(cells+1))*scale-1)
+    v = ((y[:,None,None]*cells + np.arange(cells+1)[:,None])*scale-1)
     a,b,c = np.roll(np.broadcast_arrays(1-2*(face%2),u,v),face//2,axis=0)
     return np.degrees(np.arctan2(c,np.hypot(a,b))), np.degrees(np.arctan2(b,a))
 
@@ -184,9 +184,9 @@ def neighbors(key):
             yield axis*2+int(d[axis]<0),l,coord(axis+1),coord(axis+2)
 
 
-def plan():
+def plan(regions=CONFIG["regions"]):
     splits = set()
-    for region in CONFIG["regions"]:
+    for region in regions:
         level = depth(region)
         todo = [(f,0,0,0) for f in range(6)]
         while todo:

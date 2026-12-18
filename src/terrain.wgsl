@@ -1,8 +1,12 @@
+@group(0) @binding(1) var<storage,read> vertices: array<vec4f>;
+@group(0) @binding(2) var<storage,read> triangles: array<vec4u>;
+
 struct Vertex {
     @builtin(position) clip: vec4f,
     @location(0) local: vec4f,
     @location(1) grid_uv: vec2f,
     @location(2) @interpolate(flat) stitch: u32,
+    @location(3) @interpolate(flat) base: u32,
 }
 
 fn project(point: vec4f) -> Vertex {
@@ -18,6 +22,7 @@ fn project(point: vec4f) -> Vertex {
     var v = project(vec4f(point.xyz-f.mesh_eye.xyz,0.5+point.w*0.5));
     v.stitch = stitch;
     let i = index%1089u;
+    v.base = index-i;
     v.grid_uv = vec2f(f32(i%33u),f32(i/33u));
     return v;
 }
@@ -52,13 +57,23 @@ fn rock(v: Stone) -> vec4f {
     return vec4f(v.center.xyz+extent*p,0.04+seed*0.42);
 }
 @vertex fn stone(v: Stone) -> Vertex {
-    return project(rock(v));
+    var out = project(rock(v));
+    out.base=0xffffffffu;
+    return out;
 }
 @vertex fn stone_shadow(v: Stone) -> @builtin(position) vec4f {
     return light_clip(rock(v).xyz,false);
 }
-@fragment fn fs(v: Vertex) -> @location(0) vec4f {
-    let n = normalize(cross(dpdy(v.local.xyz),dpdx(v.local.xyz)));
+@fragment fn fs(v: Vertex, @builtin(primitive_index) primitive: u32) -> @location(0) vec4f {
+    // Use the exact stitched triangle. Screen derivatives of interpolated
+    // positions can vary on skinny faces even with a stationary camera.
+    var normal = cross(dpdy(v.local.xyz),dpdx(v.local.xyz));
+    if v.base!=0xffffffffu {
+        let ids = triangles[v.stitch*2048u+primitive].xyz+vec3u(v.base);
+        let a = vertices[ids.x].xyz;
+        normal = cross(vertices[ids.y].xyz-a, vertices[ids.z].xyz-a);
+    }
+    let n = normalize(normal);
     let facing = select(n,-n,dot(n,v.local.xyz)>0.);
     if f.forward_mask.w==5. {
         // Each 2x2 cell is a fan with both diagonals through its centre.

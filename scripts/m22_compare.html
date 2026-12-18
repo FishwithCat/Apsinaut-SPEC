@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>珠峰南侧 · 地形对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101820;color:#eaf1f8;font:16px/1.6 system-ui,sans-serif}
+main{width:min(calc(100% - 32px),1080px);margin:40px auto 72px}
+h1,h2,p{margin:0} h1{font-size:clamp(25px,4vw,42px)}h2{font-size:23px}
+header,nav,.legend,footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px}
+header,nav,footer{justify-content:space-between}
+header,nav{margin:24px 0 12px}
+p,footer{color:#b3c6d6;font-size:14px}
+small{color:#87d9c8;font-weight:600;letter-spacing:2px}
+figure{position:relative;margin:0;overflow:hidden;--x:46%;background:#24394a}
+img{width:100%;display:block}
+#base,figure:after,figure input,figure span{position:absolute;top:0}
+#base{left:0;clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+figure:after{content:"";left:var(--x);height:100%;width:2px;background:white;pointer-events:none}
+figure input{margin:0;left:0;width:100%;height:100%;opacity:0;cursor:ew-resize;z-index:2}
+figure:focus-within{outline:2px solid #7bffe4}
+figure span{top:12px;left:12px;padding:4px 10px;background:#101820cf;border-radius:4px;font-size:14px}
+figure span+span{right:12px;left:auto}
+select{font:inherit;padding:5px 11px;background:#21313f;color:inherit;border:1px solid #5d7687;border-radius:4px}
+canvas{display:block;width:100%;height:260px;margin:10px 0;touch-action:pan-y}
+.legend,output{font-size:14px;font-variant-numeric:tabular-nums}
+.legend span:before{content:"";display:inline-block;width:15px;height:3px;vertical-align:middle;background:currentColor;margin-right:5px}
+a{color:#96dcd5}
+footer{border-top:1px solid #2e4251;margin-top:24px;padding-top:14px}
+</style>
+<main>
+<small>APSINAUT　/　M2.2</small>
+<header><h1>珠峰南侧的山脊</h1><p>谷地机位　·　椭球高 6,800 m　·　水平视场 60°</p></header>
+<figure>
+<img src="valley-pack.png" alt="增强包的峰谷与推断积雪">
+<img id="base" src="valley-base.png" alt="基础包的山脊">
+<span id="label">基础包</span><span>增强包 · 默认</span>
+<input aria-label="左右拖动比较地形" type="range" value="46" oninput="this.parentNode.style.setProperty('--x',this.value+'%')">
+</figure>
+<nav><label>左侧对照　
+<select id="variant">
+<option value="base">基础包</option>
+<option value="no-imagery">增强包 · 关闭影像</option>
+<option value="no-shadows">增强包 · 关闭山影</option>
+<option value="auto-mesh">增强包 · 网格</option>
+</select></label>
+<p>拖动分隔线比较。阳光、曝光和天气固定。雪盖和冰川为程序化推断。</p></nav>
+<nav><h2>30 km 机位下的地形剖面</h2><select id="axis" aria-label="选择剖面"><option value="cross">横切山脊</option><option value="valley">沿谷方向</option></select></nav>
+<div class="legend"><span style="color:#fcb982">基础三角面</span><span style="color:#76e5ce">增强三角面</span><span style="color:#f5f8fb">Skadi 参考</span></div>
+<canvas tabindex="0" aria-label="剖面海拔，左右方向键逐点查看"></canvas>
+<output></output>
+<p>沿线每 100 m 取一点。高度统一为近似 EGM2008 海拔。图表纵轴为便于比较而展开，场景几何三轴等比。</p>
+<footer><div>Copernicus GLO-30 · NOAA ETOPO 2022 · Mapzen Skadi · NGA</div><div><a href="profiles.csv">误差表</a>　<a href="projection.csv">六机位投影</a></div></footer>
+</main>
+<script>
+const data=__PROFILES__;
+const canvas=document.querySelector("canvas"), axis=document.querySelector("#axis");
+const variant=document.querySelector("#variant");
+function compare(){
+ const label=variant.selectedOptions[0].textContent;
+ document.querySelector("#label").textContent=label;
+ const photo=document.querySelector("#base");
+ photo.alt=label;
+ photo.src="valley-"+variant.value+".png";
+}
+variant.onchange=compare;compare();
+let cursor=100;
+function draw(){
+ const rows=data[axis.value], w=canvas.clientWidth, h=canvas.clientHeight, ratio=devicePixelRatio;
+ canvas.width=w*ratio; canvas.height=h*ratio;
+ const c=canvas.getContext("2d");c.scale(ratio,ratio);
+ const x=i=>50+i*(w-80)/200,y=z=>12+(9000-z)/4500*(h-44);
+ c.font="12px system-ui";c.fillStyle="#b3c6d6";
+ for(let z=5000;z<=9000;z+=1000){
+  c.fillText(z+" m",0,y(z)+4); c.strokeStyle="#2b404f";c.beginPath();c.moveTo(50,y(z));c.lineTo(w-30,y(z));c.stroke();
+ }
+ c.textAlign="center";
+ for(let i=0;i<=200;i+=50)c.fillText((i-100)/10+" km",x(i),h-7);
+ ["#fcb982","#76e5ce","#f5f8fb"].forEach((color,j)=>{
+  c.strokeStyle=color; c.lineWidth=j==2?1.5:3;c.setLineDash(j==2?[4,4]:[]);
+  c.beginPath();rows.forEach((r,i)=>c.lineTo(x(i),y(r[j])));c.stroke();
+  c.fillStyle=color;c.beginPath();c.arc(x(cursor),y(rows[cursor][j]),4,0,Math.PI*2);c.fill();
+ });
+ c.strokeStyle="#b3c6d6";c.lineWidth=1;c.beginPath();c.moveTo(x(cursor),12);c.lineTo(x(cursor),h-32);c.stroke();
+ const [b,p,r]=rows[cursor];
+ document.querySelector("output").textContent="偏移 "+((cursor-100)*100)+" m　基础 "+b+" m　增强 "+p+" m　参考 "+r+" m";
+}
+function move(i){cursor=Math.min(200,Math.max(0,i));draw()}
+function inspect(e){move(Math.round((e.offsetX-50)*200/(canvas.clientWidth-80)))}
+canvas.onpointerdown=inspect;canvas.onpointermove=inspect;
+canvas.onkeydown=e=>{if(e.key==="ArrowRight")move(cursor+1);if(e.key==="ArrowLeft")move(cursor-1)};
+axis.onchange=draw;window.onresize=draw;draw();
+</script>
+</html>

@@ -80,12 +80,18 @@ def verify(binary, out, server):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
         (tmp/"earth.aps4").symlink_to(ASSETS/"earth.aps4")
+        # The mirror serves only the original snapshot. Compare equal
+        # installed layers, then check the independent extension separately.
+        installed=tmp/"installed"
+        installed.mkdir()
+        for name in MANIFEST["outputs"]:
+            (installed/name).symlink_to(ASSETS/name)
         cache = tmp/"cache"
         def run(name, *flags, local=False, store=cache):
             folder = out/name
             folder.mkdir()
             before = server.started
-            args = [binary, "--verify-stream", "--stream-stats", "--assets", ASSETS if local else tmp,
+            args = [binary, "--verify-stream", "--stream-stats", "--assets", installed if local else tmp,
                     "--remote", origin, "--cache", store, *flags]
             with (folder/"log.txt").open("w") as log:
                 subprocess.run(args, cwd=folder, stdout=log, stderr=log, check=True, timeout=120)
@@ -109,6 +115,10 @@ def verify(binary, out, server):
         full = signature(run("local",local=True))
         assert all(level == ("20" if site=="Hawaii" else "8") and failed=="0"
                    for site,level,_,_,failed in full)
+        (installed/"packs").mkdir()
+        (installed/"packs/himalaya").symlink_to(ASSETS/"packs/himalaya")
+        extended = run("extended","--offline",local=True)
+        assert all(r["level"]=="14" and r["failed"]=="0" for r in extended if r["site"]=="Everest")
         assert signature(run("cold")) == full and server.started > 0
         n = server.started
         assert signature(run("warm")) == full and n == server.started
@@ -159,6 +169,8 @@ def imagery(binary, out, server):
         for name in ["earth.aps4","world.aps4","imagery.idx",*[f"face{i}.aps4" for i in range(6)]]:
             (tmp/name).symlink_to(ASSETS/name)
         cache = tmp/"cache"
+        (tmp/"packs").mkdir()
+        (tmp/"packs/himalaya").symlink_to(ASSETS/"packs/himalaya")
         report = csv.writer(f)
         report.writerow(["mode","requests","range_bytes","fuji_first_ms","fuji_full_ms",
                          "wenchang_first_ms","wenchang_full_ms","fuji_crc","wenchang_crc"])

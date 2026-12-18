@@ -21,7 +21,7 @@ fn noise(p: vec3f) -> f32 {
 // Visibility is evaluated against the geometric normal, before bump mapping.
 fn visibility(p: vec3f, normal: vec3f) -> f32 {
     if f.summit.w==0. {return 1.;}
-    let far = light_clip(p+normal*1.3,true);
+    let far = light_clip(p+normal*(1.3*f.mountain.y/2200.),true);
     let uv = far.xy*vec2f(0.5,-0.5)+0.5;
     let wide = textureSampleCompareLevel(cliffs,shadow_sampler,uv,far.z+0.4/8192.);
     let weight = 1.-smoothstep(0.85,0.99,max(max(abs(far.x),abs(far.y)),abs(2.*far.z-1.)));
@@ -32,6 +32,9 @@ fn visibility(p: vec3f, normal: vec3f) -> f32 {
         let direct = textureSampleCompareLevel(contacts,shadow_sampler,st,small.z+0.002/128.);
         let inside = 1.-smoothstep(0.82,0.99,max(abs(small.x),abs(small.y)));
         shade = min(shade,mix(1.,direct,inside));
+    }
+    if f.mountain.y>2200. {
+        return mix(shade,1.,smoothstep(16000.,24000.,f.mountain.w));
     }
     return mix(shade,1.,smoothstep(3800.,5500.,length(f.shadow_origin.xyz)));
 }

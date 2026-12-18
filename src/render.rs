@@ -24,6 +24,8 @@ pub struct Mode {
     pub grid: bool,
     pub wire: bool,
     pub base_image: bool,
+    pub no_imagery: bool,
+    pub no_shadows: bool,
     pub mask: bool,
     pub ground_probe: bool,
     pub disc_probe: Option<bevy_math::DVec3>,
@@ -322,7 +324,7 @@ impl Renderer {
         );
         let (device, queue) = adapter
             .request_device(&DeviceDescriptor {
-                required_features: features,
+                required_features: features | Features::SHADER_PRIMITIVE_INDEX,
                 required_limits: Limits {
                     max_sampled_textures_per_shader_stage: 19,
                     ..Default::default()
@@ -344,7 +346,7 @@ impl Renderer {
                 | TextureUsages::COPY_SRC,
         });
         let view = texture.create_view(&Default::default());
-        let uniform = buffer(&device, 208, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let uniform = buffer(&device, 240, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let mesh = Mesh::new(&device, &uniform);
         let display = surface.map(|surface| {
             let size = window.unwrap().inner_size();
@@ -488,22 +490,37 @@ impl Renderer {
             Material::Mapped { origin } => (fixed - origin.ecef(shape), origin.enu()[2]),
             _ => (fixed - bevy_math::DVec3::X * shape.a, pose.site.enu()[2]),
         };
-        let shadow_origin = if offset.length() < 5500. {
-            offset
-        } else {
-            fixed - view.origin
-        };
-        let shadows = !body.analytic()
-            && !mode.wire
-            && !mode.mask
-            && !mode.coverage
-            && (terrain.level >= 14 || pose.site.h - terrain.ground < crate::rocks::REACH)
-            && pose.site.h - terrain.ground < 5500.;
         let x = bevy_math::DVec3::Z
             .cross(pose.sun)
             .try_normalize()
             .unwrap_or(bevy_math::DVec3::X);
         let y = pose.sun.cross(x);
+        let region = terrain.region();
+        let clearance = pose.site.h - terrain.ground;
+        let mountain = terrain.wide_shadows(pose.site);
+        let shadow_origin = if mountain {
+            // Snap the light projection in body-fixed metres. Keep the
+            // shadow map centred on the ground, even above the peaks.
+            let ground = Site {
+                h: terrain.ground,
+                ..pose.site
+            }
+            .ecef(shape);
+            let texel = 2. * crate::terrain::MOUNTAIN_SPAN / 2048.;
+            let snap = |axis: bevy_math::DVec3| axis * ground.dot(axis).rem_euclid(texel);
+            fixed - ground + snap(x) + snap(y)
+        } else if offset.length() < 5500. {
+            offset
+        } else {
+            fixed - view.origin
+        };
+        let shadows = !body.analytic()
+            && !mode.no_shadows
+            && !mode.wire
+            && !mode.mask
+            && !mode.coverage
+            && (mountain
+                || ((terrain.level >= 14 || clearance < crate::rocks::REACH) && clearance < 5500.));
         let snap = |axis: bevy_math::DVec3| {
             let cell = 16. / crate::terrain::NEAR_SIZE as f64;
             axis.extend(shadow_origin.dot(axis).rem_euclid(cell))
@@ -548,7 +565,11 @@ impl Renderer {
                     |point| point - fixed,
                 )
                 .extend(transport),
-            (fixed - view.origin).extend(mode.base_image as u8 as f64),
+            (fixed - view.origin).extend(if mode.no_imagery {
+                2.
+            } else {
+                mode.base_image as u8 as f64
+            }),
             bevy_math::DVec4::new(
                 (body.environment.clouds_km.is_some() && !pose.photo.clear) as u8 as f64,
                 pose.photo.ev.exp2(),
@@ -558,6 +579,21 @@ impl Renderer {
             shadow_origin.extend(
                 (body.environment.clouds_km.is_some()
                     && crate::earth::options().cloud_mode.balanced()) as u8 as f64,
+            ),
+            bevy_math::DVec4::from_array(region.map_or([0.; 4], |r| r.bounds)),
+            bevy_math::DVec4::new(
+                region.map_or(0., |r| r.fade),
+                if mountain {
+                    crate::terrain::MOUNTAIN_SPAN
+                } else {
+                    2200.
+                },
+                if mountain {
+                    crate::terrain::MOUNTAIN_DEPTH
+                } else {
+                    8192.
+                },
+                clearance,
             ),
         ]
         .map(|v| v.as_vec4().to_array());
@@ -571,7 +607,7 @@ impl Renderer {
                 &self.queue,
                 &view,
                 (!mode.mask && !body.analytic()).then_some(terrain),
-                shadows.then_some(fixed - shadow_origin),
+                shadows.then_some((fixed - shadow_origin, mountain)),
                 self.timer.as_ref().map(|t| &t.queries),
             );
             if transport > 0.

@@ -1,4 +1,4 @@
-Apsinaut   /   M1.5
+Apsinaut   /   M2.2
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -44,10 +44,13 @@ P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Fin
   ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv
   ./Apsinaut.app/Contents/MacOS/apsinaut --replay runs/my-flight.csv --once
 
---no-imagery 关闭高清影像，保留地形和材质。--no-detail 停用夏威夷增强包，
-保留富士山和文昌影像。请勿手动修改已签名的应用。夏威夷独立包解压后，
+--no-imagery 关闭高清影像，保留地形和材质。--no-detail 停用两处地形增强包，
+保留富士山和文昌影像。请勿手动修改已签名的应用。各独立包解压后，
 可将 packs 放到与 earth.aps4 同级的外部资源目录，用 --assets 选择。
 用 --replay 指定 packs/hawaii/routes/rim-walk.csv 可重放西缘步行。
+完整版带夏威夷和喜马拉雅增强包，Base 版只带全球地形。输入 27.988,86.925
+可到达珠峰。雪盖、冰川材质为程序化推断。固定路线从应用所在目录运行
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once
 默认使用本地包。--offline 禁止网络访问，仍可读取已校验的缓存。缺包自动回退。
 --aps3 切回旧地形及底图。--stream-stats 在退出时输出请求、缓存和取消统计。
 --assets DIR 指向独立资源目录。--remote URL 仅用于匹配版本的 APS4 镜像，

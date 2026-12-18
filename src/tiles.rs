@@ -221,7 +221,23 @@ pub struct Summary {
     pub branch: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct Region {
+    pub bounds: [f64; 4],
+    pub fade: f64,
+}
+impl Region {
+    pub fn margin(self, site: Site) -> f64 {
+        let [w, s, e, n] = self.bounds;
+        let (x, y) = (site.lon.to_degrees(), site.lat.to_degrees());
+        (x - w).min(e - x).min(y - s).min(n - y)
+    }
+}
+
 pub trait TileSource: Send + Sync + 'static {
+    fn region(&self) -> Option<Region> {
+        None
+    }
     // None means no coverage. A covered zero-height tile is still readable.
     fn summary(&self, key: Key) -> Option<Summary>;
     fn read(&self, key: Key) -> io::Result<Tile>;

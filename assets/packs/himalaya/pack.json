@@ -1,0 +1,103 @@
+{
+  "id": "himalaya",
+  "body": "earth",
+  "version": 2026121801,
+  "layer": "HIM1",
+  "date": "2026-12-18",
+  "bounds_wsen": [
+    86.69,
+    27.76,
+    87.16,
+    28.21
+  ],
+  "fade_degrees": 0.055,
+  "coverage": [
+    {
+      "bounds": [
+        86.69,
+        27.76,
+        87.16,
+        28.21
+      ],
+      "source_m": 30,
+      "max_error_m": 65
+    },
+    {
+      "bounds": [
+        86.79,
+        27.84,
+        87.06,
+        28.14
+      ],
+      "source_m": 30,
+      "max_error_m": 35
+    },
+    {
+      "bounds": [
+        86.88,
+        27.94,
+        86.97,
+        28.04
+      ],
+      "source_m": 30,
+      "max_error_m": 20
+    }
+  ],
+  "inputs": [
+    {
+      "name": "N27.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N27_00_E086_00_DEM/Copernicus_DSM_COG_10_N27_00_E086_00_DEM.tif",
+      "bytes": 43039634,
+      "sha256": "4dfc87a0dec44a8a037164ddade45dd24bb53187176b5a14175c265bd6d20e76"
+    },
+    {
+      "name": "N27E087.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N27_00_E087_00_DEM/Copernicus_DSM_COG_10_N27_00_E087_00_DEM.tif",
+      "bytes": 42535701,
+      "sha256": "66e9fb86f48e82b4d4338a130fcc170e282814f5f454ad1f6c0de88ea2fdc6a4"
+    },
+    {
+      "name": "N28.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N28_00_E086_00_DEM/Copernicus_DSM_COG_10_N28_00_E086_00_DEM.tif",
+      "bytes": 38212170,
+      "sha256": "c13a224161a9fb9de14ea259a9f5dfa3c9d39f975c78c53b87e497c04b3c4b9c"
+    },
+    {
+      "name": "N28E087.tif",
+      "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N28_00_E087_00_DEM/Copernicus_DSM_COG_10_N28_00_E087_00_DEM.tif",
+      "bytes": 38044767,
+      "sha256": "121a2baa9d5554ae1dda86d56d29a42a07ff75937040b37017266965aaeac6c3"
+    },
+    {
+      "name": "world.tif",
+      "url": "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif",
+      "bytes": 465969062,
+      "sha256": "9d27d4b8ea8e76977e2988bca667d7c8fa68b927355feffcddd6b4875a7fd08e"
+    },
+    {
+      "name": "egm08.tif",
+      "url": "https://cdn.proj.org/us_nga_egm08_25.tif",
+      "bytes": 80585622,
+      "sha256": "4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a"
+    }
+  ],
+  "levels": {
+    "8": 15,
+    "9": 60,
+    "10": 104,
+    "11": 204,
+    "12": 492,
+    "13": 1604,
+    "14": 352
+  },
+  "coordinates": "WGS84 lon/lat, EGM2008 orthometric H + NGA undulation N",
+  "source": "Copernicus GLO-30 edited DSM (2011-2015), 1 arcsec point samples. NOAA ETOPO 2022 60 arcsec and NGA EGM2008 public domain.",
+  "processing": "scripts/himalaya.py. Reject voids. Bilinear, smoothstep blend to ETOPO, signed ellipsoidal decimetres. Half-cell triangle residuals summed down the tree.",
+  "license": "https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM",
+  "attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+  "notice": "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30. Subsequent users must comply with the same licence and attribution requirements.",
+  "bytes": 4661500,
+  "sha256": {
+    "terrain.aps4": "e4de3e7431d3877232c1272de154976bc1214bd78bba551142d3680679e49e9e"
+  }
+}

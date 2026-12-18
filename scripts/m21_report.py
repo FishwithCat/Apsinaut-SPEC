@@ -24,7 +24,7 @@ def summary(root, metric, tracks):
         raise ValueError(f"empty {root}/{metric}")
     for segment in dict.fromkeys(row["segment"] for row in rows):
         group = [row for row in rows if row["segment"] == segment]
-        count = FRAMES[segment]
+        count = 600 if segment == "mountain" else FRAMES[segment]
         if [int(row["frame"]) for row in group] != list(range(count)):
             raise ValueError(f"incomplete {root}/{metric} {segment}")
         pose = (root / f"{segment}.csv").read_bytes()
