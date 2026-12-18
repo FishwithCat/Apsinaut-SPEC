@@ -85,6 +85,7 @@ impl Sample {
             },
             match clock.lighting {
                 Lighting::Manual => "manual",
+                Lighting::Relative { .. } => "relative",
                 Lighting::Date => "date",
             },
             seed(body)
@@ -229,11 +230,7 @@ impl Track {
                         "space" => Frame::Space,
                         _ => return Err(invalid()),
                     },
-                    lighting: match lighting {
-                        "manual" => Lighting::Manual,
-                        "date" => Lighting::Date,
-                        _ => return Err(invalid()),
-                    },
+                    ..Clock::default()
                 };
                 if !clock.valid() {
                     return Err(invalid());
@@ -242,6 +239,7 @@ impl Track {
                     line,
                     Some((
                         clock,
+                        lighting,
                         seed.parse::<u32>().map_err(|_| invalid())?,
                         cut.parse::<u64>().map_err(|_| invalid())?,
                     )),
@@ -313,7 +311,18 @@ impl Track {
                 },
                 body,
             );
-            if let Some((clock, expected, cut)) = metadata {
+            if let Some((mut clock, lighting, expected, cut)) = metadata {
+                // Each sample records the resolved sun, so it can be used as
+                // a fresh anchor even when seeking across whole rotations.
+                clock.lighting = match lighting {
+                    "manual" => Lighting::Manual,
+                    "relative" => Lighting::Relative {
+                        epoch: clock.seconds,
+                        sun,
+                    },
+                    "date" => Lighting::Date,
+                    _ => return Err(invalid()),
+                };
                 if expected != seed(body) {
                     return Err(format!(
                         "seed mismatch for {} at line {}",

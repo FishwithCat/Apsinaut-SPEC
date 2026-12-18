@@ -83,6 +83,11 @@ pub enum Frame {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lighting {
     Manual,
+    /// Keep the chosen solar declination and advance from this body-fixed direction.
+    Relative {
+        epoch: f64,
+        sun: DVec3,
+    },
     Date,
 }
 
@@ -116,6 +121,19 @@ impl BodyDefinition {
             DQuat::from_rotation_arc(DVec3::Z, self.spin.pole) * DQuat::from_rotation_z(angle);
         let sun = match lighting {
             Lighting::Manual => manual,
+            Lighting::Relative { epoch, sun } => {
+                // Evaluate from the anchor, never from the previous frame. The
+                // Sun also moves in space over the course of a solar day.
+                let mut delta = self.spin.angle(epoch) - angle;
+                if self.star == Star::Solar {
+                    let right_ascension = |t| {
+                        let s = self.star.direction(t);
+                        s.y.atan2(s.x)
+                    };
+                    delta += right_ascension(seconds) - right_ascension(epoch);
+                }
+                DQuat::from_rotation_z(delta) * sun
+            }
             Lighting::Date => rotation.inverse() * self.star.direction(seconds),
         };
         BodyState { rotation, sun }

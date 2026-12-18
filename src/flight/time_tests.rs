@@ -11,18 +11,20 @@ fn starting_default_clock_cycles_sunlight_without_stopping_route() {
     let mut app = simulation(EARTH, None, None);
     let mut f = app.world_mut().resource_mut::<Flight>();
     assert_eq!(f.clock, Clock::default());
+    let initial = (f.pose, f.state, f.clock.seconds, f.cut);
     f.clock.rate = 7200.;
     f.toggle_clock();
     tick(&mut app, 0.);
     let mut f = app.world_mut().resource_mut::<Flight>();
     assert!(f.playing);
+    assert_eq!((f.pose, f.state, f.clock.seconds, f.cut), initial);
     let up = f.pose.site.enu()[2];
-    assert!(f.pose.sun.dot(up) < 0.);
+    assert!(f.pose.sun.dot(up) > 0.);
     f.toggle_playback();
     tick(&mut app, 6.);
     let mut f = app.world_mut().resource_mut::<Flight>();
     assert_eq!(f.clock.seconds, 43200.);
-    assert!(f.pose.sun.dot(up) > 0.);
+    assert!(f.pose.sun.dot(up) < 0.);
     assert_eq!(f.pose.sun, f.state.sun);
     f.toggle_clock();
     let frozen = (f.clock, f.state, f.cut);
@@ -34,7 +36,40 @@ fn starting_default_clock_cycles_sunlight_without_stopping_route() {
     let f = app.world().resource::<Flight>();
     assert_eq!(f.clock.seconds, crate::clock::DAY);
     assert_eq!(f.cut, frozen.2);
-    assert!(f.pose.sun.dot(up) < 0.);
+    assert!(f.pose.sun.dot(up) > 0.);
+}
+
+#[test]
+fn manual_sun_continues_from_current_time_and_replays_full_turn() {
+    let mut app = simulation(DRY, None, None);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    f.globe();
+    f.clock.seconds = 12345.;
+    f.clock.rate = 10800.;
+    tick(&mut app, 0.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    let start = f.pose.sun;
+    f.toggle_clock();
+    tick(&mut app, 0.);
+    let f = app.world().resource::<Flight>();
+    assert_eq!(f.pose.sun, start);
+    assert_eq!(f.clock.seconds, 12345.);
+    let mut csv = Vec::new();
+    writeln!(csv, "{HEADER}").unwrap();
+    f.write(&mut csv, 0.).unwrap();
+    tick(&mut app, 1.);
+    let quarter = app.world().resource::<Flight>().pose.sun;
+    assert!(quarter.distance(bevy_math::DQuat::from_rotation_z(FRAC_PI_2) * start) < 1e-12);
+    tick(&mut app, 3.);
+    let mut f = app.world_mut().resource_mut::<Flight>();
+    assert!(f.pose.sun.distance(start) < 1e-12);
+    f.write(&mut csv, 4.).unwrap();
+    let track = Track::parse(std::str::from_utf8(&csv).unwrap(), &Catalog::default()).unwrap();
+    assert_eq!(track.sample(1.).sun, quarter);
+    f.set_date(12345.);
+    tick(&mut app, 0.);
+    let f = app.world().resource::<Flight>();
+    assert_eq!(f.state, DRY.state(12345., Lighting::Date, start));
 }
 
 #[test]

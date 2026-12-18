@@ -67,8 +67,10 @@ impl Flight {
         }
         self.clock.paused = !resume;
         if resume && self.clock.lighting == Lighting::Manual {
-            self.clock.lighting = Lighting::Date;
-            self.cut += 1;
+            self.clock.lighting = Lighting::Relative {
+                epoch: self.clock.seconds,
+                sun: self.pose.sun,
+            };
         }
     }
 

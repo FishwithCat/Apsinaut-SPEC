@@ -418,10 +418,14 @@ impl Viewer {
                 String::new()
             } else {
                 format!(
-                    "{}  {:?}  {:?}  {}× {}",
+                    "{}  {:?}  {}  {}× {}",
                     clock::utc(f.clock.seconds),
                     f.clock.frame,
-                    f.clock.lighting,
+                    match f.clock.lighting {
+                        Lighting::Manual => "Manual",
+                        Lighting::Relative { .. } => "Relative",
+                        Lighting::Date => "Date",
+                    },
                     f.clock.rate,
                     if f.clock.paused || f.replay_held() {
                         "PAUSED"
