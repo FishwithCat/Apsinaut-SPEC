@@ -219,6 +219,7 @@ fn earth_disc(
     let sky = renderer.pixels();
     let mut clouds = 0;
     let mut halo = 0;
+    let mut blue_rim = 0;
     for ((a, b), m) in color
         .as_chunks::<4>()
         .0
@@ -230,11 +231,15 @@ fn earth_disc(
             clouds += usize::from(a[0].abs_diff(b[0]) > 8);
         } else {
             halo += usize::from(b[2] > 12);
+            // A geometrically correct shell can still have a barely visible
+            // limb. Check the sunlit rim in the normal composite as well.
+            blue_rim += usize::from(a[2] > 190 && a[2].saturating_sub(a[0]) > 40);
         }
     }
     println!(
-        "mesh={mesh_error:.6}px composite={final_error:.6}px atmosphere={air:.6}px anchor={worst:.6}px cloud={clouds} halo={halo}"
+        "mesh={mesh_error:.6}px composite={final_error:.6}px atmosphere={air:.6}px anchor={worst:.6}px cloud={clouds} halo={halo} blue_rim={blue_rim}"
     );
+    assert!(blue_rim > halo / 5, "dim full-disc limb at {} m", p.site.h);
     writeln!(
         out,
         "{},{},{limb:.6},{mesh_error:.6},{final_error:.6},{air:.6},{worst:.6},{clouds},{halo}",

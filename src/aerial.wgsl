@@ -46,7 +46,7 @@ fn mapped_air(ray:vec3f, qr:vec3f, a:f32, b:f32, end:f32, hit:bool, source:vec3f
         result=result*(1.-layer.opacity)+layer.light*front.trans;
         light=mix(light,front.light,layer.opacity);
     }
-    result+=air_radiance(light,b,(exit-entry)*radius);
+    result+=air_radiance(light,b-a*entry,(exit-entry)*radius);
     if weight>=1. {return result;}
     return mix(air(ray,qr,a,b,end,hit,source,cloud),result,weight);
 }

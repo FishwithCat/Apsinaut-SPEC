@@ -24,8 +24,11 @@ fn cloud_light(ray:vec3f, qr:vec3f, a:f32, b:f32, exit:f32, cloud:vec4f)->CloudL
     return CloudLight(t,cloud.z*amount,lit*amount);
 }
 
-fn air_radiance(light:vec3f,b:f32,km:f32)->vec3f {
-    let sky=1.-smoothstep(.035,.79,b);
+// Use the inward slope of the scaled ellipsoid at the start of the
+// optical path. At the eye it includes the entire vacuum approach, so
+// even a tangent ray would receive the nadir gain from distant orbit.
+fn air_radiance(light:vec3f,inward:f32,km:f32)->vec3f {
+    let sky=1.-smoothstep(.035,.79,inward);
     let scale=mix(vec3f(2.55,3.65,5.4),vec3f(6.3,8.5,11.4),sky);
     return scale*light*mix(.78,1.,smoothstep(10.,120.,km));
 }
@@ -85,5 +88,5 @@ fn air(ray: vec3f, qr: vec3f, a: f32, b: f32, end: f32, hit: bool, source: vec3f
         front_tau+=extinction*(ds*before);
         trans*=attenuation;
     }
-    return source*trans*(1.-layer.opacity)+layer.light*exp(-front_tau)+air_radiance(light,b,span*radius);
+    return source*trans*(1.-layer.opacity)+layer.light*exp(-front_tau)+air_radiance(light,-slope,span*radius);
 }
