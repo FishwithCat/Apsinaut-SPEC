@@ -6,6 +6,17 @@ fn weather_pos(p: vec3f) -> vec3f {
     return vec3f(dot(p,e),dot(p,cross(up,e)),dot(p,up))*0.001;
 }
 
+fn local_cover(p:vec3f, footprint:f32)->f32 {
+    let xy=p.xy+vec2f(.14,.055)*p.z;
+    let lod=log2(max(footprint,.01));
+    var field=textureSampleLevel(coverage_map,wrap,xy/640.+.5,lod+2.678).r;
+    if dot(p.xy,p.xy)<4. {
+        let r=p.xy+vec2f(.18,.06)*(p.z-3.);
+        field=mix(field,.87,1.-smoothstep(.26,.98,length(r)));
+    }
+    return field;
+}
+
 // Project the footprint in km onto each octave. Incommensurate periods and
 // rotations avoid repeating the same 256 km tile in orbital views.
 fn cover(p: vec3f, footprint: f32) -> f32 {

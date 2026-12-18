@@ -1,0 +1,2 @@
+Apple M1 · Metal · 1600×1000 · timestamps false
+20 switches, repeatable root images, Metal bytes earth=635715584 dry=65437696

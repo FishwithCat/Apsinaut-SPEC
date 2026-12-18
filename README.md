@@ -8,6 +8,21 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## MVP2 开发版 · 穿云与山脊
+
+[实施计划](PLAN-MVP2.md) · [M2.0 固定轨迹和珠峰剖面](docs/M2.0.md) · [M2.1 稳定性、启动与性能](docs/M2.1.md)
+
+从源码构建，使用本地资产即可复现。默认使用 [`stable` 穿云采样](docs/M2.1-flicker.md)。用 `--cloud-mode balanced` 复现修复前的画面，`--cloud-mode baseline` 复现 M2.0，`--cloud-mode history` 试验重投影。另有三个独立实验，`--cloud-mode density` 增加近景密度细节，`shadow` 加深云体自阴影，`scatter` 近似二次散射。回放时按空格暂停，按 **K** 在终端读取相机和指针位置，按 **N** 查看云采样诊断，历史模式下按 **Y** 查看拒绝原因。再按同一诊断键恢复。按 **M** 查看地形网格。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --timeline --replay docs/m20/up.csv --once
+target/release/apsinaut --offline --replay docs/m20/down.csv --once
+target/release/apsinaut --offline --replay docs/m20/everest.csv --once
+```
+
+`--review everest` 生成六机位默认与分级截图及剖面。`--review bench`、`--review errors` 和 `--review movie` 默认保留 54 秒六段，添加 `--segments all` 覆盖 71 秒十一段，也可指定 `--segments up,down`。`--review errors` 保留每格 4 点参考，`--review errors16` 另存每格 16 点的离线对照。输出会写入当前工作目录的 runs，另建目录保存每组。视频模式向标准输出写原始 RGBA，编码方法见 [M2.1](docs/M2.1.md)。
+
 ## M1.5 近景材质与夏威夷增强包
 
 解压 [M1.5 离线应用](dist/Apsinaut-M1.5-arm64.zip)，打开 **Apsinaut.app**。默认包含夏威夷增强包。按 **1** 看西缘岩石，**7** 切换低太阳，**T** 沿火山口步行。按 **J** 输入 `47.4,106.5` 浏览蒙古草原，或 `23.2,12.2` 浏览撒哈拉。落地后用 **V** 平视，**F** 照亮当地。岩石和草簇只影响画面与阴影。

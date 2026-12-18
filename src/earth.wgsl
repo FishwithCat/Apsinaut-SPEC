@@ -28,7 +28,7 @@ fn reconstruct(pixel: vec2f, z: f32, dz: f32) -> vec4f {
     if f.weather.x==0. || f.weather.w==3. {return vec4f(0.);}
     let uv = pixel/vec2f(1600.,1000.);
     let linear = textureSampleLevel(clouds,linear_sampler,uv,0.);
-    if f.weather.w==2. || f.weather.w==8. || f.weather.w==5. || dz<max(1e-10,z*.01) {return linear;}
+    if LINEAR_ONLY || f.weather.w==2. || f.weather.w==8. || f.weather.w==5. || dz<max(1e-10,z*.01) {return linear;}
     let pos = pixel*.5-.5;
     let fxy = fract(pos);
     var sum = vec4f(0.);
@@ -42,7 +42,9 @@ fn reconstruct(pixel: vec2f, z: f32, dz: f32) -> vec4f {
         sum += textureLoad(clouds,q,0)*w;
         total += w;
     }
-    return select(linear,sum/max(total,1e-6),total>.01);
+    var value=select(linear,sum/max(total,1e-6),total>.01);
+    if f.weather.w==9. {value.y=total;}
+    return value;
 }
 
 // Short horizon samples for diffuse occlusion at the foot of stones.
@@ -320,6 +322,12 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         source += grid(deg,width,day);
     }
     var cloud = reconstruct(pixel.xy,z,dz);
+    if f.weather.w==10. {return textureLoad(clouds,vec2i(pixel.xy*.5),0);}
+    if f.weather.w==9. {
+        let distance=cloud.w/max(cloud.z,1e-6)+cloud_origin(ray,a,b)*f.sun.w*.001;
+        let weight=select(cloud.y,1.,LINEAR_ONLY || dz<max(1e-10,z*.01));
+        return vec4f(cloud.x/608.,1.-cloud.z,log2(1.+max(0.,distance))/16.,weight);
+    }
     // When one pixel spans many cloud thicknesses, resolve the filtered
     // column at full resolution. Preserve the same body-fixed weather and
     // premultiplied distance convention as the volumetric pass.
@@ -343,7 +351,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             cloud = vec4f(0.);
         }
     }
-    if f.weather.w==1. || f.weather.w==2. {return vec4f(0.,0.,0.,cloud.z);}
-    let radiance = air(ray,qr,a,b,t,hit || ground,source,cloud)*f.weather.y;
-    return expose(radiance,pixel);
+    let radiance = mapped_air(ray,qr,a,b,t,hit || ground,source,cloud)*f.weather.y;
+    let color=expose(radiance,pixel);
+    return vec4f(color.rgb,select(color.a,cloud.z,f.weather.w==1. || f.weather.w==2.));
 }

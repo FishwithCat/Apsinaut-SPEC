@@ -94,6 +94,7 @@ dependencies = [
  "png",
  "pollster",
  "reqwest",
+ "rustc-hash 2.1.4",
  "wgpu",
  "winit",
 ]

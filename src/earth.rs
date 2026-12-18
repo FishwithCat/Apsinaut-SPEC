@@ -25,6 +25,7 @@ pub const BILLOWS: &[u8] = asset!("billows.r8");
 
 #[derive(Clone)]
 pub struct Options {
+    pub cloud_mode: crate::render::CloudMode,
     pub assets: std::path::PathBuf,
     pub cache: std::path::PathBuf,
     pub limit: u64,
@@ -39,6 +40,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            cloud_mode: Default::default(),
             assets: crate::bodies::detail_path().parent().unwrap().into(),
             cache: std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join("Library/Caches/Apsinaut"),
@@ -142,4 +144,27 @@ pub fn base_grid(version: u32) -> &'static BaseGrid {
             })
             .collect()
     })
+}
+
+// Diagnostic datum only. The APS4 ocean plane remains ellipsoid zero.
+pub fn undulation(p: crate::geo::Site) -> f64 {
+    let data: &[u8] = asset!("geoid.bin");
+    let lon = (p.lon.to_degrees() + 180.).rem_euclid(360.) - 180.;
+    let lat = p.lat.to_degrees();
+    let mut grid = (0, 720, (lon + 180.) * 2., (90. - lat) * 2.);
+    for (i, (west, north)) in [(86., 29.), (-156., 21.)].into_iter().enumerate() {
+        let (x, y) = ((lon - west) * 24., (north - lat) * 24.);
+        if (0. ..48.).contains(&x) && (0. ..48.).contains(&y) {
+            grid = (720 * 361 + i * 49 * 49, 49, x, y);
+        }
+    }
+    let (start, w, x, y) = grid;
+    let row = |j: usize| {
+        let at = |i: usize| {
+            let k = 2 * (start + j * w + i % w);
+            f64::from(i16::from_le_bytes([data[k], data[k + 1]])) * 0.01
+        };
+        at(x as usize) * (1. - x.fract()) + at(x as usize + 1) * x.fract()
+    };
+    row(y as usize) * (1. - y.fract()) + row((y as usize + 1).min(360)) * y.fract()
 }

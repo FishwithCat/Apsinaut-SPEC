@@ -15,6 +15,17 @@ pub struct Atmosphere {
     ozone: DVec3,
 }
 impl Atmosphere {
+    /// Daylight tables treat the sun's zenith angle as constant along
+    /// the chord. Fade back to per-sample sunlight before twilight or
+    /// when the visible surface spans a large range of solar elevations.
+    pub fn daylight_weight(self, height_km: f64, cosine: f64) -> f64 {
+        let fade = |x: f64| {
+            let u = x.clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        };
+        fade((cosine - 0.35) / 0.2) * fade((0.14 - height_km / self.radius) / 0.06)
+    }
+
     pub const fn standard(radius: f64, top: f64) -> Self {
         Self {
             radius,
@@ -42,7 +53,7 @@ impl Atmosphere {
             o.x,
             o.y,
             o.z,
-            include_str!("air.wgsl")
+            include_str!("sunlight.wgsl")
         )
     }
     fn transmission(self, h: f64, mu: f64) -> DVec3 {
@@ -98,6 +109,50 @@ impl Lookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daylight_domain_and_ellipsoid_chords() {
+        let air = Atmosphere::standard(6371., 100.);
+        assert_eq!(air.daylight_weight(0., 0.35), 0.);
+        assert_eq!(air.daylight_weight(1000., 1.), 0.);
+        assert_eq!(air.daylight_weight(400., 0.55), 1.);
+        assert!((air.daylight_weight(0.11 * air.radius, 0.45) - 0.25).abs() < 1e-12);
+        // The interpolation in transport.wgsl must follow the same family
+        // of scaled ellipsoids as the ray/terrain and cloud intersections.
+        let metric = DVec3::new(1., 1., (6378.137_f64 / 6356.752).powi(2));
+        let q = |v: DVec3| v.dot(metric * v);
+        let eye = DVec3::new(0.36, -0.48, 0.8);
+        for ray in [DVec3::X, DVec3::Z, -eye, DVec3::new(0.8, 0.6, 0.)] {
+            for t in [0., 0.0001, 0.002, 0.1, 0.3] {
+                let chord = t * ray;
+                for u in [0., 0.2, 0.5, 0.88, 1.] {
+                    let expected = q(eye + u * chord);
+                    let table = (1. - u) * q(eye) + u * q(eye + chord) - u * (1. - u) * q(chord);
+                    assert!((expected - table).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orbital_chords_exclude_vacuum() {
+        let top = 1. + 100. / 6378.;
+        let eye = DVec3::Z * (1. + 400. / 6378.);
+        let q0 = top * top - 1.;
+        for slope in [0., 0.35, 0.8, 1.5] {
+            let ray = DVec3::new(slope, 0., -1.).normalize();
+            let b = -eye.dot(ray);
+            let d = b * b - (eye.length_squared() - 1.);
+            let entry = b - (d + q0).sqrt();
+            let surface = b - d.sqrt();
+            assert!(0. < entry && entry < surface);
+            for u in [0., 0.5, 1.] {
+                let actual = (eye + ray * (entry + u * (surface - entry))).length_squared();
+                let table = (1. - u) * q0 - u * (1. - u) * (surface - entry).powi(2);
+                assert!((actual - 1. - table).abs() < 1e-12);
+            }
+        }
+    }
+
     #[test]
     fn eclipse_and_extinction() {
         let transmission = |h, mu| Atmosphere::standard(6371., 100.).transmission(h, mu);

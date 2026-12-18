@@ -25,7 +25,8 @@ fn chain(
     Ok(data)
 }
 
-fn region(renderer: &Renderer, path: &std::path::Path) -> io::Result<[TextureView; 2]> {
+fn region(path: &std::path::Path) -> io::Result<[Vec<u8>; 2]> {
+    crate::startup::mark("region_read");
     let mut input = BufReader::new(std::fs::File::open(path)?);
     let mut magic = [0; 4];
     input.read_exact(&mut magic)?;
@@ -37,10 +38,8 @@ fn region(renderer: &Renderer, path: &std::path::Path) -> io::Result<[TextureVie
     if input.read(&mut [0])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok([
-        renderer.texture_map(6144, 6144, TextureFormat::Rgba8Unorm, 12, &color),
-        renderer.texture_map(2048, 2048, TextureFormat::Rg8Unorm, 11, &slope),
-    ])
+    crate::startup::mark("region_decoded");
+    Ok([color, slope])
 }
 
 impl Scene {
@@ -93,7 +92,19 @@ impl Scene {
             }
             renderer.texture_map(info.width, info.height, format, levels, &data)
         };
+        crate::startup::mark("world_read");
         let options = crate::earth::options();
+        // Overlap bounded, local APS1 inflation with unrelated map setup.
+        let region_task = (options.regional && options.imagery).then(|| {
+            let path = options.region_dir().join("hawaii.aps");
+            std::thread::spawn(move || match region(&path) {
+                Ok(data) => Some(data),
+                Err(e) => {
+                    eprintln!("{}: {e}, using base imagery", path.display());
+                    None
+                }
+            })
+        });
         let world = if !options.legacy
             && let Ok(maps) =
                 crate::aps4::world(&options.assets.join("world.aps4"), body.layer.version)
@@ -102,6 +113,7 @@ impl Scene {
         } else {
             map(crate::earth::WORLD, FORMAT, 1)
         };
+        crate::startup::mark("islands_read");
         let maps = options.regional_maps();
         let [island, basalt, coast, slopes] = if let Some([island, basalt, coast, slopes]) = &maps {
             [
@@ -115,6 +127,7 @@ impl Scene {
                 renderer.texture_map(1, 1, TextureFormat::Rgba8Unorm, 1, &[0; 4])
             })
         };
+        crate::startup::mark("grain_weather");
         let grain = map(crate::earth::GRAIN, TextureFormat::Rgba8Unorm, 11);
         let waves = map(crate::earth::WAVES, TextureFormat::Rg8Unorm, 10);
         let repeat = device.create_sampler(&SamplerDescriptor {
@@ -149,14 +162,13 @@ impl Scene {
                 crate::earth::BILLOWS,
             )
             .create_view(&Default::default());
-        let [patch, aspect] = (options.regional && options.imagery)
-            .then(|| options.region_dir().join("hawaii.aps"))
-            .and_then(|path| match region(renderer, &path) {
-                Ok(maps) => Some(maps),
-                Err(e) => {
-                    eprintln!("{}: {e}, using base imagery", path.display());
-                    None
-                }
+        let [patch, aspect] = region_task
+            .and_then(|job| job.join().expect("region decoder"))
+            .map(|[color, slope]| {
+                [
+                    renderer.texture_map(6144, 6144, TextureFormat::Rgba8Unorm, 12, &color),
+                    renderer.texture_map(2048, 2048, TextureFormat::Rg8Unorm, 11, &slope),
+                ]
             })
             .unwrap_or_else(|| {
                 [
@@ -164,6 +176,7 @@ impl Scene {
                     renderer.texture_map(1, 1, TextureFormat::Rg8Unorm, 1, &[128; 2]),
                 ]
             });
+        crate::startup::mark("textures_staged");
         let oblique = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -175,8 +188,12 @@ impl Scene {
             .create_texture(&TextureDescriptor {
                 label: Some("cloud integrals"),
                 size: Extent3d {
-                    width: if renderer.reference { WIDTH } else { WIDTH / 2 },
-                    height: if renderer.reference {
+                    width: if renderer.reference_samples.is_some() {
+                        WIDTH
+                    } else {
+                        WIDTH / 2
+                    },
+                    height: if renderer.reference_samples.is_some() {
                         HEIGHT
                     } else {
                         HEIGHT / 2
@@ -188,14 +205,21 @@ impl Scene {
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba16Float,
                 view_formats: &[],
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::RENDER_ATTACHMENT
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC,
             })
             .create_view(&Default::default());
+        let method = options
+            .cloud_mode
+            .for_pass(renderer.reference_samples.is_some());
+        let settings = method.shader(renderer.reference_samples);
         let clouds = Pass::new(
             device,
             &[
                 include_str!("../frame.wgsl"),
                 layers,
+                &settings,
                 include_str!("../weather.wgsl"),
                 include_str!("../clouds.wgsl"),
             ]
@@ -210,6 +234,7 @@ impl Scene {
                 BindingResource::TextureView(&volume),
             ],
         );
+        crate::startup::mark("cloud_pipeline");
         let pages = pages::Pages::new(
             renderer,
             body.layer.version,
@@ -227,13 +252,19 @@ impl Scene {
             contents: bytemuck::cast_slice(&crate::earth::landcover().0),
             usage: BufferUsages::STORAGE,
         });
+        crate::startup::mark("page_tables");
+        let history =
+            (method == CloudMode::History).then(|| cloud::History::new(renderer, &layer, &sampler));
+        let aerial = aerial::Aerial::new(renderer, body, &sun, &sampler);
         let scene = Pass::new(
             device,
             &[
                 shader,
+                &settings,
                 include_str!("../weather.wgsl"),
                 include_str!("pages.wgsl"),
                 include_str!("../ground.wgsl"),
+                include_str!("../aerial.wgsl"),
                 include_str!("../earth.wgsl"),
             ]
             .concat(),
@@ -255,7 +286,7 @@ impl Scene {
                 BindingResource::TextureView(&slopes),
                 BindingResource::TextureView(&waves),
                 BindingResource::TextureView(&weather),
-                BindingResource::TextureView(&layer),
+                BindingResource::TextureView(history.as_ref().map_or(&layer, |h| &h.output)),
                 BindingResource::TextureView(&coverage),
                 BindingResource::TextureView(&patch),
                 BindingResource::TextureView(&aspect),
@@ -265,14 +296,18 @@ impl Scene {
                 mask.as_entire_binding(),
                 landcover.as_entire_binding(),
                 BindingResource::TextureView(&grain),
+                BindingResource::TextureView(&aerial.table),
             ],
         );
 
+        crate::startup::mark("scene_pipeline");
         Self {
             body,
             surface: scene,
             pages: Some(pages),
             clouds: Some((clouds, layer)),
+            history,
+            aerial: Some(aerial),
         }
     }
 }

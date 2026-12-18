@@ -80,6 +80,7 @@ struct Viewer {
     app: App,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    preparing: Option<std::sync::mpsc::Receiver<Renderer>>,
     keys: HashSet<KeyCode>,
     mode: Mode,
     pointer: Pointer,
@@ -88,6 +89,8 @@ struct Viewer {
     title_time: Instant,
     record: Option<BufWriter<File>>,
     recorded: f64,
+    first: bool,
+    last_work: [f64; 2],
     capture: bool,
     once: bool,
 }
@@ -132,6 +135,56 @@ impl Viewer {
     }
 
     fn press(&mut self, key: KeyCode, el: &ActiveEventLoop) {
+        if key == KeyK {
+            let world = self.app.world();
+            let Some(renderer) = &self.renderer else {
+                return;
+            };
+            let pose = world.resource::<Flight>().pose;
+            let pixel = self.pointer.pixel.unwrap_or(CENTER);
+            crate::diagnostics::inspect(
+                world.non_send_resource::<Surface>(),
+                renderer,
+                pose,
+                pixel,
+            );
+            if matches!(self.mode.probe, Probe::CloudStats | Probe::HistoryStats)
+                && !pose.photo.clear
+                && renderer.clouds_allocated()
+            {
+                let pixels = renderer.pixels();
+                let at = 4 * (pixel.y as usize * crate::geo::WIDTH as usize + pixel.x as usize);
+                let linear = |x: u8| {
+                    let v = f64::from(x) / 255.;
+                    if v <= 0.04045 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                if matches!(self.mode.probe, Probe::HistoryStats) {
+                    let reason = [
+                        "accepted",
+                        "reset",
+                        "empty",
+                        "outside",
+                        "occluded",
+                        "depth",
+                        "transmittance",
+                    ][(linear(pixels[at]) * 6.).round() as usize];
+                    eprintln!("history {reason} weight~{:.3}", linear(pixels[at + 1]));
+                    return;
+                }
+                eprintln!(
+                    "cloud samples~{:.0} T~{:.3} distance~{:.3}km reconstruction_weight~{:.3}",
+                    linear(pixels[at]) * 608.,
+                    linear(pixels[at + 1]),
+                    (16. * linear(pixels[at + 2])).exp2() - 1.,
+                    f64::from(pixels[at + 3]) / 255.
+                );
+            }
+            return;
+        }
         if key == KeyL && self.app.world().resource::<Flight>().target.is_none() {
             self.select(CENTER, false);
             return;
@@ -187,6 +240,20 @@ impl Viewer {
                     },
                 );
             }
+            KeyY if crate::earth::options().cloud_mode == CloudMode::History => {
+                self.mode.probe = if matches!(self.mode.probe, Probe::HistoryStats) {
+                    Probe::Off
+                } else {
+                    Probe::HistoryStats
+                }
+            }
+            KeyN => {
+                self.mode.probe = if matches!(self.mode.probe, Probe::CloudStats) {
+                    Probe::Off
+                } else {
+                    Probe::CloudStats
+                }
+            }
             KeyM => self.mode.wire = !self.mode.wire,
             KeyI => self.mode.base_image = !self.mode.base_image,
             KeyG => self.mode.grid = !self.mode.grid,
@@ -216,6 +283,9 @@ impl Viewer {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64();
         self.last = now;
+        if dt > 0.05 {
+            crate::startup::hitch(dt, self.last_work);
+        }
         let axis = |pos, neg| {
             self.keys.contains(&pos) as u8 as f64 - self.keys.contains(&neg) as u8 as f64
         };
@@ -227,10 +297,19 @@ impl Viewer {
             solar: axis(BracketRight, BracketLeft) * 0.35,
         };
         self.app.update();
+        let updated = Instant::now();
         let f = self.app.world().resource::<Flight>();
         let renderer = self.renderer.as_ref().unwrap();
         let surface = self.app.world().non_send_resource::<Surface>();
+        self.mode.time = Some(f.time);
         renderer.draw(f.pose, self.mode, surface);
+        self.last_work = [
+            (updated - now).as_secs_f64(),
+            updated.elapsed().as_secs_f64(),
+        ];
+        if std::mem::take(&mut self.first) {
+            crate::startup::mark("first_redraw_return");
+        }
         if std::mem::take(&mut self.capture) {
             let save = || -> Result<(), Box<dyn std::error::Error>> {
                 verify::screenshot(renderer, "capture")?;
@@ -305,12 +384,27 @@ impl ApplicationHandler for Viewer {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Apsinaut")
+            .with_title("Apsinaut · Loading…")
             .with_inner_size(LogicalSize::new(1120., 700.));
         let w = Arc::new(el.create_window(attrs).unwrap());
-        self.renderer = Some(pollster::block_on(Renderer::new(Some(w.clone()), false)));
-        self.last = Instant::now();
-        w.request_redraw();
+        crate::startup::mark("window_created");
+        let renderer = pollster::block_on(Renderer::new(Some(w.clone()), false));
+        crate::startup::mark("device_mesh_present_ready");
+        // Keep the window event loop responsive during local decoding and
+        // pipeline compilation. Only the main thread touches the drawable.
+        let body = self.app.world().resource::<Flight>().body;
+        let wake = w.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.preparing = Some(rx);
+        std::thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.prepare(body)));
+            if result.is_ok() {
+                let _ = tx.send(renderer);
+            }
+            drop(tx);
+            wake.request_redraw();
+        });
         self.window = Some(w);
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -318,10 +412,9 @@ impl ApplicationHandler for Viewer {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => {
                 self.pointer = Pointer::default();
-                self.renderer
-                    .as_mut()
-                    .unwrap()
-                    .resize(size.width, size.height);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size.width, size.height);
+                }
             }
             WindowEvent::Focused(false) => {
                 self.keys.clear();
@@ -392,7 +485,24 @@ impl ApplicationHandler for Viewer {
                     self.press(code, el);
                 }
             }
-            WindowEvent::RedrawRequested => self.redraw(el),
+            WindowEvent::RedrawRequested => {
+                if let Some(rx) = &self.preparing {
+                    use std::sync::mpsc::TryRecvError;
+                    let mut renderer = match rx.try_recv() {
+                        Ok(renderer) => renderer,
+                        Err(TryRecvError::Empty) => return,
+                        Err(TryRecvError::Disconnected) => panic!("renderer preparation failed"),
+                    };
+                    let size = self.window.as_ref().unwrap().inner_size();
+                    renderer.resize(size.width, size.height);
+                    self.renderer = Some(renderer);
+                    self.preparing = None;
+                    self.last = Instant::now();
+                    self.title_time = self.last;
+                    crate::startup::mark("input_ready");
+                }
+                self.redraw(el)
+            }
             _ => {}
         }
     }
@@ -407,7 +517,9 @@ pub fn run(
     grid: bool,
     detail: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::startup::mark("event_loop");
     let el = EventLoop::new()?;
+    crate::startup::mark("terrain_begin");
     let mut app = match start {
         Start::Route(track) => simulation(body, track, detail),
         _ => {
@@ -431,11 +543,13 @@ pub fn run(
         writeln!(out, "{HEADER}")?;
         write_sample(out, 0., app.world().resource::<Flight>().pose, body)?;
     }
+    crate::startup::mark("terrain_ready");
     let mut viewer = Viewer {
         catalog,
         app,
         window: None,
         renderer: None,
+        preparing: None,
         keys: HashSet::new(),
         pointer: Pointer::default(),
         entry: None,
@@ -447,6 +561,8 @@ pub fn run(
         title_time: Instant::now(),
         record,
         recorded: 0.,
+        first: true,
+        last_work: [0.; 2],
         capture: false,
         once,
     };

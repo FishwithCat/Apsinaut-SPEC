@@ -5,6 +5,7 @@ mod bench;
 mod bodies;
 mod cache;
 mod capture;
+mod diagnostics;
 mod earth;
 mod flight;
 mod geo;
@@ -17,6 +18,7 @@ mod render;
 mod review;
 mod rocks;
 mod routes;
+mod startup;
 mod stream;
 mod surface;
 mod terrain;
@@ -30,7 +32,9 @@ const USAGE: &str =
     "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
-apsinaut --review ground|ground-movie|pack|atlas|views|bench|movie|errors|ablate|reference
+apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|views|bench|movie|errors|errors16|ablate|reference
+[--segments all|up,down,...] [--timeline]
+[--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
 apsinaut --tour sunset|scan [--once]
 apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
@@ -38,10 +42,12 @@ apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdou
 9 sunlit globe, H fit globe, drag rotate, scroll/pinch zoom, double-click to land
 right-click lock, L toggle center lock, U unlock, V level view, J enter latitude,longitude, F light this side
 Tab next body, WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
-comma/period exposure, Z/X field of view, C clear sky, I toggle imagery, M terrain mesh, 0 reset photo settings
+comma/period exposure, Z/X field of view, C clear sky, I toggle imagery, M terrain mesh, K inspect cursor, N cloud diagnostics, Y history diagnostics (--cloud-mode history), 0 reset photo settings
 1-8 presets (7 low sun, 8 coast), T rim walk, Space pause/resume, R restart, G grid, B clear, P capture, Esc quit";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let entered = std::time::Instant::now();
+    let mut segments = None;
     let mut args = std::env::args().skip(1);
     let mut catalog = bodies::Catalog::default();
     let mut selected = None;
@@ -72,6 +78,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--timeline" => startup::start(entered),
+            "--cloud-mode" => {
+                options.cloud_mode = render::CloudMode::parse(&args.next().ok_or(USAGE)?)?
+            }
+            "--segments" => segments = Some(args.next().ok_or(USAGE)?),
             "--bench" => {
                 bench_mode = Some(match args.next().as_deref() {
                     Some("empty") => "empty",
@@ -157,7 +168,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .into_iter()
     .filter(|v| *v)
     .count();
-    if start.is_some() && (track.is_some() || outputs != 0)
+    if segments.is_some() && review.is_none()
+        || start.is_some() && (track.is_some() || outputs != 0)
         || outputs > 1
         || (outputs > 0 && (track.is_some() || record.is_some() || grid || once))
         || (sphere && frames.is_some())
@@ -191,7 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if body != bodies::EARTH {
             return Err(USAGE.into());
         }
-        return review::run(&name, detail.as_deref());
+        return review::run(&name, detail.as_deref(), segments.as_deref());
     }
     if let Some(name) = frames {
         return capture::run(body, &name, detail.as_deref());

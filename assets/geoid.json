@@ -1,0 +1,12 @@
+{
+  "source": "https://cdn.proj.org/us_nga_egm08_25.tif",
+  "source_sha256": "4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a",
+  "date": "2019-12-27",
+  "prepared": "2026-12-18",
+  "license": "Public domain, derived from work by NGA",
+  "license_url": "https://github.com/OSGeo/PROJ-data/blob/master/us_nga/us_nga_README.txt",
+  "coordinates": "WGS84 lon/lat, N = ellipsoid height minus EGM2008 height, diagnostic only",
+  "coverage": "Global 30 arcmin, original 2.5 arcmin in [86,88]x[27,29] and [-156,-154]x[19,21]",
+  "processing": "scripts/geoid.py, decimation, signed little-endian centimetres, no missing nodes",
+  "sha256": "6eb3c9a9e307d5858c277d4dfd2fcf01e8f1c0892abf9186d5718804e6766a31"
+}

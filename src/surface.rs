@@ -3,8 +3,9 @@
 use crate::water::Cover;
 use crate::{geo::*, planet::*, stream::*, tiles::*};
 use bevy_math::DVec3;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::{
-    collections::{BinaryHeap, HashMap, HashSet},
+    collections::BinaryHeap,
     io,
     path::Path,
     sync::{
@@ -32,6 +33,8 @@ pub enum Readiness {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceQuery {
+    pub key: Key,
+    pub stitch: usize,
     pub height: f64,
     pub normal: DVec3,
     pub cover: Cover,
@@ -169,6 +172,7 @@ pub struct Surface {
     correction: f64,
     settling: bool,
     splits: HashSet<Key>,
+    pub review_level: Option<u8>,
     pub patterns: [Vec<u32>; 16],
     pub visible: Vec<(Key, usize)>,
     pub casters: Vec<(Key, usize)>,
@@ -189,17 +193,18 @@ impl Surface {
             pipeline,
             generation: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
             roots,
-            bounds: HashMap::new(),
-            cache: HashMap::new(),
+            bounds: HashMap::default(),
+            cache: HashMap::default(),
             wanted: Vec::new(),
             previous: None,
             target: None,
             settling: false,
-            transition: HashMap::new(),
+            transition: HashMap::default(),
 
             correction: 0.,
-            failed: HashMap::new(),
-            splits: HashSet::new(),
+            failed: HashMap::default(),
+            splits: HashSet::default(),
+            review_level: None,
             patterns: std::array::from_fn(indices),
             visible: Vec::new(),
             casters: Vec::new(),
@@ -302,7 +307,10 @@ impl Surface {
         if self.splits.contains(&k) {
             return true;
         }
-        if self.splits.len() >= SPLITS || !self.bounds.get(&k).is_some_and(|b| b.branch) {
+        if self.review_level.is_some_and(|limit| k.level >= limit)
+            || self.splits.len() >= SPLITS
+            || !self.bounds.get(&k).is_some_and(|b| b.branch)
+        {
             return false;
         }
         if k.level > 0 {
@@ -357,13 +365,21 @@ impl Surface {
             && delta.cross(sun).length_squared() <= (11.4 + b.radius).powi(2)
     }
 
+    pub fn casts_far(&self, k: Key, anchor: DVec3, sun: DVec3) -> bool {
+        let b = self.draw_bounds(k);
+        let delta = b.center - anchor;
+        // Circumscribe the 4400 m square and allow a metre for GPU roundoff.
+        delta.dot(sun).abs() <= 4097. + b.radius
+            && delta.cross(sun).length_squared() <= (3113. + b.radius).powi(2)
+    }
+
     fn mask(&self, k: Key) -> usize {
         if k.level == 0 {
             return 0;
         }
         let mut mask = 0;
         for (i, n) in k.neighbors().into_iter().enumerate() {
-            if !self.splits.contains(&n.parent()) {
+            if n.parent() != k.parent() && !self.splits.contains(&n.parent()) {
                 mask |= 1 << i;
             }
         }
@@ -488,6 +504,8 @@ impl Surface {
                 self.failed.get(&k).map_or(Readiness::Ready, |f| f.status)
             };
             Some(SurfaceQuery {
+                key: k,
+                stitch: self.mask(k),
                 height: if ocean {
                     self.body.environment.water_m.unwrap()
                 } else {
@@ -532,6 +550,13 @@ impl Surface {
     }
 
     pub fn update(&mut self, pose: Pose) {
+        self.select_cut(pose);
+        self.reproject(pose);
+    }
+
+    // Ground following needs a cut before resolving camera height. Cull
+    // only once, after placement, so the same cut drives every pass.
+    pub fn select_cut(&mut self, pose: Pose) {
         self.frame += 1;
         self.admitted_bytes = 0;
         // Bound newly admitted terrain. Reprojecting existing geometry
@@ -560,6 +585,15 @@ impl Surface {
         self.previous = Some(view.up);
         self.wanted.clear();
         self.splits.clear();
+        // Force the target branch for offline comparisons, retaining the
+        // ordinary balanced split and parent fallback everywhere else.
+        if let (Some(level), Some(target)) = (self.review_level, self.target) {
+            for l in 0..level {
+                if !self.split(Key::at(target.enu()[2], l)) {
+                    break;
+                }
+            }
+        }
         let mut heap = BinaryHeap::new();
         for k in ROOTS.map(Key::root) {
             heap.push((view.priority(k, &self.bounds[&k]), k));
@@ -599,7 +633,6 @@ impl Surface {
             self.ground = sample.height;
             self.level = sample.level;
         }
-        self.reproject(pose);
     }
 
     pub fn reproject(&mut self, pose: Pose) {
@@ -717,6 +750,15 @@ impl Surface {
         self.admitted_bytes = 0;
     }
 
+    pub fn requested_level(&self, p: Pose, q: &SurfaceQuery) -> u8 {
+        if let Some(level) = self.review_level {
+            return level;
+        }
+        let mut view = View::new(self.body, p);
+        view.target = self.target.map(|s| s.enu()[2]);
+        q.level + u8::from(view.priority(q.key, &self.bounds[&q.key]) > 0)
+    }
+
     pub fn cached(&self) -> usize {
         self.cache.len()
     }
@@ -734,7 +776,7 @@ impl Surface {
 // checks the entire closed shell, including the hidden side and corners.
 pub fn closed(s: &Surface) {
     let mut leaves: Vec<_> = ROOTS.map(Key::root).into();
-    let mut edges = HashMap::new();
+    let mut edges = HashMap::default();
     while let Some(k) = leaves.pop() {
         if s.splits.contains(&k) {
             leaves.extend(k.children());
@@ -859,7 +901,10 @@ mod tests {
             if s.level == 8 && s.transition.is_empty() {
                 break;
             }
-            if s.pending() > 0 {
+            // Complete this scheduled batch between simulated frames.
+            // Otherwise the number of blend steps depends on how many
+            // decoder threads can run during an unpaced CPU-only update.
+            for _ in 0..s.pending().min(UPLOAD_GROUPS) {
                 let reply = s
                     .pipeline
                     .replies

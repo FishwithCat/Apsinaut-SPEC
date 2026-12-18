@@ -1,0 +1,14 @@
+test,scenario,cache_hits,requests,response_bytes
+stream,base,0,0,0
+stream,cold,487,495,2350701
+stream,fallback,0,0,0
+stream,fault,474,499,2350988
+stream,full-disk,0,982,4695017
+stream,local,0,0,0
+stream,offline,975,0,0
+stream,repair,974,2,8953
+stream,unwritable,0,982,4695017
+stream,version,0,6,96
+stream,warm,975,0,0
+stream-metal,cold,1004,1847,6997213
+stream-metal,warm,2841,0,0

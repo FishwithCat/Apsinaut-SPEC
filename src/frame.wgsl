@@ -10,10 +10,10 @@ struct Frame {
     light_x: vec4f,
     light_y: vec4f,
     summit: vec4f,
-    wave_origin: vec4f,
+    wave_origin: vec4f, // w: daylight optical table blend
     mesh_eye: vec4f, // eye relative to shared vertex buffer origin, metres; w: base image only
     weather: vec4f, // clouds enabled, exposure multiplier, calibration, offline probe
-    shadow_origin: vec4f,
+    shadow_origin: vec4f, // w: adaptive daylight integration
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const NEAR = 0.1;

@@ -43,6 +43,8 @@ pub(super) struct Pages {
     pub status: Status,
     hawaii: bool,
     islands: bool,
+    base: bool,
+    published: HashSet<usize>,
 }
 
 fn select(
@@ -154,6 +156,8 @@ impl Pages {
             status: Status::default(),
             hawaii,
             islands,
+            base: false,
+            published: HashSet::new(),
         }
     }
 
@@ -188,22 +192,50 @@ impl Pages {
         }
     }
 
-    pub fn update(&mut self, queue: &Queue, pose: Pose, terrain: &Ground, base: bool) {
-        let mut label = if !base
+    pub fn image_at(&self, site: Site) -> String {
+        if !self.base
+            && let Some(provider) = &self.provider
+        {
+            for (a, area) in provider.areas.iter().enumerate() {
+                let [u, v] = area.uv(site);
+                if !(0. ..1.).contains(&u) || !(0. ..1.).contains(&v) {
+                    continue;
+                }
+                for (l, offset) in OFFSETS.iter().enumerate().rev() {
+                    let n = 1 << l;
+                    let id =
+                        a * PAGES + offset + (v * n as f64) as usize * n + (u * n as f64) as usize;
+                    if self.published.contains(&id) {
+                        return format!(
+                            "S2 2021 · {:.0} m · {}",
+                            area.metres * (8 / n) as f64,
+                            self.slots[&id].source
+                        );
+                    }
+                }
+            }
+        }
+        if !self.base
             && self.hawaii
-            && (-155.512..-155.).contains(&pose.site.lon.to_degrees())
-            && (19.36..19.872).contains(&pose.site.lat.to_degrees())
+            && (-155.512..-155.).contains(&site.lon.to_degrees())
+            && (19.36..19.872).contains(&site.lat.to_degrees())
         {
             "S2 2021 · 10 m"
         } else if self.islands
-            && (-158. ..-152.).contains(&pose.site.lon.to_degrees())
-            && (17. ..22.).contains(&pose.site.lat.to_degrees())
+            && (-158. ..-152.).contains(&site.lon.to_degrees())
+            && (17. ..22.).contains(&site.lat.to_degrees())
         {
             "BMNG · 460 m"
         } else {
             "BMNG · 15 km"
         }
-        .to_owned();
+        .into()
+    }
+
+    pub fn update(&mut self, queue: &Queue, pose: Pose, terrain: &Ground, base: bool) {
+        self.base = base;
+        self.published.clear();
+        let label = self.image_at(pose.site);
         let Some(provider) = &self.provider else {
             self.status = Status {
                 label,
@@ -324,7 +356,6 @@ impl Pages {
             table[start..start + 4].copy_from_slice(
                 &[area.west, area.north, area.span, area.metres].map(|v| (v as f32).to_bits()),
             );
-            let [u, v] = area.uv(pose.site);
             for (l, &offset) in OFFSETS.iter().enumerate() {
                 let n = 1 << l;
                 for k in 0..n * n {
@@ -337,20 +368,13 @@ impl Pages {
                         stable &= age == FADE;
                         ready += 1;
                         table[start + 4 + offset + k] = p.slot as u32 + 1 + ((age as u32) << 16);
-                        if (u * n as f64).floor() == (k % n) as f64
-                            && (v * n as f64).floor() == (k / n) as f64
-                        {
-                            label = format!(
-                                "S2 2021 · {:.0} m · {}",
-                                area.metres * (8 / n) as f64,
-                                p.source
-                            );
-                        }
+                        self.published.insert(id);
                     }
                 }
             }
         }
         let failed = self.retries.values().filter(|&&(n, _)| n >= 3).count();
+        let label = self.image_at(pose.site);
         self.status = Status {
             wanted: wanted.len(),
             ready,

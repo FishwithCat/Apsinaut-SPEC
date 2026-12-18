@@ -399,9 +399,8 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
     }
     if !flight.body.analytic() {
         surface.target = flight.target.as_ref().map(|t| t.site);
-        surface.update(p);
+        surface.select_cut(p);
         flight.ground = surface.ground;
-        let hint = p.site.h;
         if on_route {
             place(&mut p, flight.ground, flight.time)
         }
@@ -413,9 +412,7 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
         } else {
             p.site.h.max(floor)
         };
-        if p.site.h != hint {
-            surface.reproject(p)
-        }
+        surface.reproject(p);
     } else {
         flight.ground = 0.;
     }

@@ -1,0 +1,32 @@
+startup_ms,stage
+0,main
+0.311,arguments
+1.747,event_loop
+169.014,terrain_begin
+260.145,terrain_ready
+582.045,window_created
+Apple M1 · Metal · 1600×1000 · timestamps false
+1228.853,loading_clear
+1279.807,device_mesh_present_ready
+1324.331,world_read
+1324.443,region_read
+1424.197,islands_read
+1785.294,grain_weather
+2409.386,region_decoded
+2441.690,textures_staged
+2611.988,cloud_pipeline
+2670.947,page_tables
+3119.569,scene_pipeline
+3178.434,upload_complete
+3178.556,input_ready
+3188.807,first_present
+3188.936,first_redraw_return
+hitch at_ms=30606.629 interval_ms=57.636 simulation_ms=0.415 draw_present_ms=16.180 other_ms=41.040
+hitch at_ms=232724.285 interval_ms=61.375 simulation_ms=0.161 draw_present_ms=15.278 other_ms=45.935
+hitch at_ms=237137.914 interval_ms=62.657 simulation_ms=0.155 draw_present_ms=16.470 other_ms=46.032
+hitch at_ms=245270.216 interval_ms=61.982 simulation_ms=0.143 draw_present_ms=16.465 other_ms=45.375
+camera lat=19.403477 lon=-155.292411 ellipsoid=3590.19m approx_EGM2008=3567.44m AGL=2429.29m surface=1160.90m source=3DEP 0.25m v2026121801 request=L20 actual=Key { face: 1, level: 20, x: 283058, y: 727564 } stitch=0000 error=0.00m projected=0.000px Ready image=S2 2021 · 10 m
+cursor lat=19.410495 lon=-155.224382 ellipsoid=1149.44m approx_EGM2008=1127.92m AGL=0.00m surface=1149.44m source=GLO-30 30m / ETOPO blend v2026121801 request=L12 actual=Key { face: 1, level: 12, x: 1102, y: 2842 } stitch=0000 error=2.98m projected=0.543px Ready image=S2 2021 · 10 m
+camera lat=19.403477 lon=-155.292411 ellipsoid=3590.19m approx_EGM2008=3567.44m AGL=2429.29m surface=1160.90m source=3DEP 0.25m v2026121801 request=L20 actual=Key { face: 1, level: 20, x: 283058, y: 727564 } stitch=0000 error=0.00m projected=0.000px Ready image=S2 2021 · 10 m
+cursor lat=19.410495 lon=-155.224382 ellipsoid=1149.44m approx_EGM2008=1127.92m AGL=0.00m surface=1149.44m source=GLO-30 30m / ETOPO blend v2026121801 request=L12 actual=Key { face: 1, level: 12, x: 1102, y: 2842 } stitch=0000 error=2.98m projected=0.543px Ready image=S2 2021 · 10 m
+cloud samples~50 T~0.730 distance~0.155km reconstruction_weight~1.000

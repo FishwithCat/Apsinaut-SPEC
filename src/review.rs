@@ -7,13 +7,18 @@ use std::{
     time::Instant,
 };
 
-const SEGMENTS: [(&str, usize); 6] = [
+const SEGMENTS: [(&str, usize); 11] = [
     ("A1", 8),
     ("A2", 8),
     ("up", 10),
     ("down", 5),
     ("O1", 3),
     ("scan", 20),
+    ("base", 4),
+    ("hover", 2),
+    ("top", 4),
+    ("turn", 3),
+    ("return", 4),
 ];
 
 fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
@@ -28,6 +33,24 @@ fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
         }
         "up" => demo(22. + t),
         "down" => demo(94. + t),
+        "base" | "hover" | "top" | "turn" | "return" => {
+            let mut p = demo(25.);
+            p.pitch = (-5_f64).to_radians();
+            p.site.h = match segment {
+                "base" => 1900. + 200. * smooth(t / 4.),
+                "hover" => 2820.,
+                "top" => {
+                    p.site.lon += 1800. * smooth(t / 4.) / (R * p.site.lat.cos());
+                    3980.
+                }
+                "turn" => {
+                    p.yaw += 155_f64.to_radians() * smooth((t - 1.) / 0.4);
+                    3300. + 1100. * smooth(t)
+                }
+                _ => 3500. + 1000. * (smooth(t / 2.) - smooth((t - 2.) / 2.)),
+            };
+            p
+        }
         "O1" => preset(EARTH, 4),
         "scan" => scan.sample(t),
         _ => unreachable!(),
@@ -52,6 +75,8 @@ fn views(
         ("O1", 4),
         ("downward", 3),
         ("ridge", 4),
+        ("up-184", 2),
+        ("down-18", 2),
     ] {
         let mut p = preset(EARTH, key);
         if name == "downward" {
@@ -65,8 +90,20 @@ fn views(
             };
             p.pitch = -27_f64.to_radians();
         }
-        terrain.settle(p);
-        if renderer.reference {
+        // Original peak-error frames, using the same placement as movie.
+        if let Some(t) = match name {
+            "up-184" => Some(22. + 184. / 30.),
+            "down-18" => Some(94. + 18. / 30.),
+            _ => None,
+        } {
+            p = demo(t);
+            terrain.settle(p);
+            place(&mut p, terrain.ground, t);
+            terrain.reproject(p);
+        } else {
+            terrain.settle(p);
+        }
+        if renderer.reference_samples.is_some() {
             renderer.draw(p, mode(Probe::ReferenceColor), terrain);
             screenshot(renderer, &format!("{name}-reference"))?;
             continue;
@@ -91,29 +128,41 @@ fn views(
     Ok(())
 }
 
-fn opacity(renderer: &Renderer, p: Pose, terrain: &Surface, probe: Probe) -> Vec<u8> {
-    renderer.draw(p, mode(probe), terrain);
-    renderer
-        .pixels()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| c[3])
-        .collect()
-}
-
-pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    name: &str,
+    detail: Option<&Path>,
+    selection: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let selected = selection.map_or_else(
+        || SEGMENTS[..6].to_vec(),
+        |list| {
+            SEGMENTS
+                .iter()
+                .copied()
+                .filter(|(s, _)| list == "all" || list.split(',').any(|v| v == *s))
+                .collect()
+        },
+    );
+    if let Some(list) = selection
+        && (!matches!(name, "errors" | "errors16" | "bench" | "movie")
+            || (list != "all" && list.split(',').count() != selected.len()))
+    {
+        return Err("invalid --segments".into());
+    }
     if name == "pack" {
         return export_pack(&mut Surface::new(EARTH, detail));
     }
     if !matches!(
         name,
-        "ground"
+        "everest"
+            | "everest-movie"
+            | "ground"
             | "ground-movie"
             | "atlas"
             | "bench"
             | "movie"
             | "errors"
+            | "errors16"
             | "views"
             | "ablate"
             | "reference"
@@ -122,19 +171,22 @@ pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::
     }
     let mut terrain = Surface::new(EARTH, detail);
     let mut renderer = pollster::block_on(Renderer::new(None, matches!(name, "bench" | "ground")));
+    if name.starts_with("everest") {
+        return crate::diagnostics::everest(&renderer, &mut terrain, name == "everest-movie");
+    }
     if name.starts_with("ground") {
         return ground(&renderer, &mut terrain, name == "ground-movie");
     }
     if name == "atlas" {
         return atlas(&renderer, &mut terrain);
     }
-    renderer.reference = name == "reference";
+    renderer.reference_samples = (name == "reference").then_some(4);
     if matches!(name, "views" | "ablate" | "reference") {
         return Ok(views(&renderer, &mut terrain, name == "ablate")?);
     }
-    let reference = (name == "errors").then(|| {
+    let reference = matches!(name, "errors" | "errors16").then(|| {
         let mut r = pollster::block_on(Renderer::new(None, false));
-        r.reference = true;
+        r.reference_samples = Some(if name == "errors16" { 16 } else { 4 });
         r
     });
     let scan = Track::tour("scan", EARTH)?;
@@ -146,11 +198,12 @@ pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::
         match name {
             "bench" =>
                 "segment,frame,cpu_ms,gpu_ms,frame_ms,cloud_ms,fused_ms,bypass_ms,metal_bytes",
-            "errors" => "segment,frame,opacity,reference,mae,delta_error",
+            "errors" | "errors16" =>
+                "segment,frame,opacity,reference,mae,delta_error,edge_pixels,edge_delta,luma_delta,luma_error_delta,origin_x,origin_y,origin_z",
             _ => "segment,frame,crc32",
         }
     )?;
-    for (segment, duration) in SEGMENTS {
+    for (segment, duration) in selected {
         let initial = pose_at(segment, 0., &scan);
         terrain.settle(initial);
         let mut track = BufWriter::new(File::create(format!("runs/{segment}.csv"))?);
@@ -160,7 +213,7 @@ pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::
             renderer.finish_ms();
         }
         let mut previous = vec![
-            0_i16;
+            [0_i16; 3];
             if reference.is_some() {
                 (WIDTH * HEIGHT) as usize
             } else {
@@ -171,32 +224,63 @@ pub fn run(name: &str, detail: Option<&Path>) -> Result<(), Box<dyn std::error::
             let begin = Instant::now();
             let t = i as f64 / 30.;
             let mut p = pose_at(segment, t, &scan);
-            terrain.update(p);
+            terrain.select_cut(p);
             if matches!(segment, "up" | "down") {
                 place(
                     &mut p,
                     terrain.ground,
                     if segment == "up" { 22. + t } else { 94. + t },
                 );
-                terrain.reproject(p);
             }
+            terrain.reproject(p);
             if let Some(r) = &reference {
-                let a = opacity(&renderer, p, &terrain, Probe::Opacity);
-                let b = opacity(r, p, &terrain, Probe::Reference);
-                let (mut total, mut target, mut error, mut delta) = (0u64, 0u64, 0u64, 0u64);
-                for ((x, y), last) in a.into_iter().zip(b).zip(&mut previous) {
-                    let err = i16::from(x) - i16::from(y);
-                    total += u64::from(x);
-                    target += u64::from(y);
-                    error += u64::from(err.unsigned_abs());
-                    if i > 0 {
-                        delta += u64::from(err.abs_diff(*last));
+                renderer.draw(p, mode(Probe::Opacity), &terrain);
+                let a = renderer.pixels();
+                r.draw(p, mode(Probe::Reference), &terrain);
+                let b = r.pixels();
+                let mut sums = [0_u64; 6];
+                let (mut edges, mut local) = (0_u64, 0_u64);
+                let luma = |p: &[u8; 4]| {
+                    ((54 * p[0] as i32 + 183 * p[1] as i32 + 19 * p[2] as i32 + 128) >> 8) as i16
+                };
+                for ((x, y), last) in a
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(b.as_chunks::<4>().0)
+                    .zip(&mut previous)
+                {
+                    let err = i16::from(x[3]) - i16::from(y[3]);
+                    let l = luma(x);
+                    let le = l - luma(y);
+                    sums[0] += u64::from(x[3]);
+                    sums[1] += u64::from(y[3]);
+                    sums[2] += u64::from(err.unsigned_abs());
+                    let diff = if i > 0 {
+                        u64::from(err.abs_diff(last[0]))
+                    } else {
+                        0
+                    };
+                    if (26..230).contains(&y[3]) {
+                        edges += 1;
+                        local += diff;
                     }
-                    *last = err;
+                    sums[3] += diff;
+                    if i > 0 {
+                        sums[4] += u64::from(l.abs_diff(last[1]));
+                        sums[5] += u64::from(le.abs_diff(last[2]));
+                    }
+                    *last = [err, l, le];
                 }
-                let [a, b, e, d] = [total, target, error, delta]
-                    .map(|x| x as f64 / (255. * f64::from(WIDTH * HEIGHT)));
-                writeln!(csv, "{segment},{i},{a:.8},{b:.8},{e:.8},{d:.8}")?;
+                let [a, b, e, d, l, le] =
+                    sums.map(|x| x as f64 / (255. * f64::from(WIDTH * HEIGHT)));
+                let edge = local as f64 / (255. * edges.max(1) as f64);
+                let [x, y, z] =
+                    crate::terrain::mesh_origin(EARTH.shape, p.site, terrain.ground).to_array();
+                writeln!(
+                    csv,
+                    "{segment},{i},{a:.8},{b:.8},{e:.8},{d:.8},{edges},{edge:.8},{l:.8},{le:.8},{x},{y},{z}"
+                )?;
             } else {
                 renderer.draw(p, Mode::default(), &terrain);
                 if name == "bench" {
@@ -473,4 +557,23 @@ fn export_pack(terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> 
     }
     file.flush()?;
     Ok(())
+}
+
+#[test]
+fn stress_routes_hold_weather_and_return() {
+    let scan = Track::tour("scan", EARTH).unwrap();
+    for (name, duration) in &SEGMENTS[6..] {
+        let initial = pose_at(name, 0., &scan);
+        for i in 0..=duration * 30 {
+            let p = pose_at(name, i as f64 / 30., &scan);
+            assert_eq!(p.photo, initial.photo);
+            assert_eq!(p.sun, initial.sun);
+            if *name == "hover" {
+                assert_eq!(p, initial);
+            }
+        }
+    }
+    assert_eq!(pose_at("return", 0., &scan), pose_at("return", 4., &scan));
+    assert!(pose_at("base", 0., &scan).site.h < 2000.);
+    assert!(pose_at("base", 4., &scan).site.h > 2000.);
 }

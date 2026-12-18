@@ -20,9 +20,10 @@ def compare(old, new, encoder, out, mode="movie", segments=SEGMENTS):
     dirs = [out/"before", out/"after"]
     for folder in dirs:
         folder.mkdir()
+    selection = ["--segments", ",".join(segments)] if mode == "movie" and segments != SEGMENTS else []
     with ExitStack() as stack:
         runs = [stack.enter_context(subprocess.Popen(
-            [binary.resolve(), "--offline", "--review", mode], cwd=folder,
+            [binary.resolve(), "--offline", "--review", mode, *selection], cwd=folder,
             stdout=subprocess.PIPE)) for folder, binary in zip(dirs, [old, new])]
         writer = stack.enter_context(subprocess.Popen(
             [encoder.resolve(), out/"comparison.mp4", str(sum(segments.values())), "--paired"],
@@ -56,7 +57,9 @@ def compare(old, new, encoder, out, mode="movie", segments=SEGMENTS):
 
 
 if __name__ == "__main__":
-    if sys.argv[1]=="--ground":
+    if sys.argv[1] == "--crossings":
+        compare(*map(Path, sys.argv[2:]), segments=dict(up=300, down=150))
+    elif sys.argv[1]=="--ground":
         segments = dict.fromkeys("rim steppe sahara fuji forest ice coast return".split(),120)
         compare(*map(Path, sys.argv[2:]), mode="ground-movie", segments=segments)
     else:

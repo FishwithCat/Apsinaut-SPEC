@@ -1,3 +1,6 @@
+mod aerial;
+mod cloud;
+pub use cloud::CloudMode;
 mod mapped;
 mod pages;
 use crate::{atmosphere, geo::*, planet::*, surface::Surface as Ground, terrain::Mesh};
@@ -16,6 +19,7 @@ const SIZE: Extent3d = Extent3d {
 #[derive(Clone, Copy, Default)]
 pub struct Mode {
     pub empty: bool,
+    pub time: Option<f64>,
     pub probe: Probe,
     pub grid: bool,
     pub wire: bool,
@@ -41,6 +45,8 @@ pub enum Probe {
     NoDither,
     Stratified,
     ReferenceColor,
+    CloudStats,
+    HistoryStats,
 }
 
 struct Pass {
@@ -52,6 +58,14 @@ impl Pass {
         device: &Device,
         src: &str,
         format: TextureFormat,
+        resources: &[BindingResource],
+    ) -> Self {
+        Self::with_targets(device, src, &[Some(format.into())], resources)
+    }
+    fn with_targets(
+        device: &Device,
+        src: &str,
+        targets: &[Option<ColorTargetState>],
         resources: &[BindingResource],
     ) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -71,7 +85,7 @@ impl Pass {
                 module: &shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(format.into())],
+                targets,
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -105,6 +119,7 @@ struct Display {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     present: Pass,
+    last: std::cell::Cell<Option<SubmissionIndex>>,
 }
 
 struct Timer {
@@ -123,7 +138,8 @@ pub struct Renderer {
     mesh: Mesh,
     display: Option<Display>,
     timer: Option<Timer>,
-    pub reference: bool,
+    /// Full-resolution cloud quadrature for offline comparisons only.
+    pub reference_samples: Option<u32>,
 }
 
 fn buffer(device: &Device, size: u64, usage: BufferUsages) -> Buffer {
@@ -152,6 +168,8 @@ struct Scene {
     pages: Option<pages::Pages>,
     surface: Pass,
     clouds: Option<(Pass, TextureView)>,
+    history: Option<cloud::History>,
+    aerial: Option<aerial::Aerial>,
 }
 
 impl Renderer {
@@ -220,6 +238,7 @@ impl Scene {
         shader.push_str(&layers);
         let sun = body.environment.atmosphere.map(|atmosphere| {
             shader.push_str(&atmosphere.shader());
+            shader.push_str(include_str!("air.wgsl"));
             renderer.texture_map(
                 atmosphere::WIDTH,
                 atmosphere::HEIGHT,
@@ -257,6 +276,8 @@ impl Scene {
                 body,
                 surface: Pass::new(device, &shader, FORMAT, &bindings),
                 clouds: None,
+                history: None,
+                aerial: None,
                 pages: None,
             };
         }
@@ -303,7 +324,7 @@ impl Renderer {
             .request_device(&DeviceDescriptor {
                 required_features: features,
                 required_limits: Limits {
-                    max_sampled_textures_per_shader_stage: 18,
+                    max_sampled_textures_per_shader_stage: 19,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -338,6 +359,19 @@ impl Renderer {
                 .unwrap();
             config.present_mode = PresentMode::AutoVsync;
             surface.configure(&device, &config);
+            // Start the compositor while installed assets are decoded. This
+            // clear is never counted as the first scene presentation.
+            if let Ok(loading) = surface.get_current_texture() {
+                let target = loading.texture.create_view(&Default::default());
+                let mut encoder = device.create_command_encoder(&Default::default());
+                drop(encoder.begin_render_pass(&RenderPassDescriptor {
+                    color_attachments: &[color(&target)],
+                    ..Default::default()
+                }));
+                queue.submit([encoder.finish()]);
+                loading.present();
+                crate::startup::mark("loading_clear");
+            }
             let sampler = device.create_sampler(&SamplerDescriptor {
                 mag_filter: FilterMode::Linear,
                 min_filter: FilterMode::Linear,
@@ -356,6 +390,7 @@ impl Renderer {
                 surface,
                 config,
                 present,
+                last: Default::default(),
             }
         });
         let timer = (!features.is_empty()).then(|| Timer {
@@ -382,7 +417,7 @@ impl Renderer {
             mesh,
             display,
             timer,
-            reference: false,
+            reference_samples: None,
         }
     }
 
@@ -397,6 +432,7 @@ impl Renderer {
         if let Some(d) = &mut self.display
             && width > 0
             && height > 0
+            && (width, height) != (d.config.width, d.config.height)
         {
             d.config.width = width;
             d.config.height = height;
@@ -404,6 +440,14 @@ impl Renderer {
         }
     }
 
+    pub fn image_at(&self, site: Site) -> Option<String> {
+        self.scene
+            .borrow()
+            .as_ref()?
+            .pages
+            .as_ref()
+            .map(|p| p.image_at(site))
+    }
     pub fn imagery(&self) -> Option<pages::Status> {
         self.scene
             .borrow()
@@ -413,6 +457,14 @@ impl Renderer {
             .map(|p| p.status.clone())
     }
 
+    // Compile and upload installed resources before advancing playback. Do
+    // not wait for streamed data, or advance the simulation during warmup.
+    pub fn prepare(&self, body: BodyDefinition) {
+        *self.scene.borrow_mut() = Some(Scene::new(self, body));
+        self.queue.submit([]);
+        self.device.poll(PollType::Wait).unwrap();
+        crate::startup::mark("upload_complete");
+    }
     pub fn draw(&self, pose: Pose, mode: Mode, terrain: &Ground) {
         let body = terrain.body;
         let shape = body.shape;
@@ -456,6 +508,16 @@ impl Renderer {
             let cell = 16. / crate::terrain::NEAR_SIZE as f64;
             axis.extend(shadow_origin.dot(axis).rem_euclid(cell))
         };
+        let light = state.rotation.inverse() * state.sun;
+        let transport = if scene.aerial.is_some() && crate::earth::options().cloud_mode.balanced() {
+            let height_km = (eye.dot(g).sqrt() - 1.) * shape.a * 0.001;
+            body.environment
+                .atmosphere
+                .unwrap()
+                .daylight_weight(height_km, g.normalize().dot(light))
+        } else {
+            0.
+        };
         let frame = [
             g.extend(eye.dot(g) - 1.),
             (right * scale).extend(qz),
@@ -475,7 +537,7 @@ impl Renderer {
             } else {
                 0.
             }),
-            (state.rotation.inverse() * state.sun).extend(shape.a),
+            light.extend(shape.a),
             offset.extend(scale),
             snap(x),
             snap(y),
@@ -485,7 +547,7 @@ impl Renderer {
                     || fixed.rem_euclid(bevy_math::DVec3::splat(1024.)),
                     |point| point - fixed,
                 )
-                .extend(0.),
+                .extend(transport),
             (fixed - view.origin).extend(mode.base_image as u8 as f64),
             bevy_math::DVec4::new(
                 (body.environment.clouds_km.is_some() && !pose.photo.clear) as u8 as f64,
@@ -493,7 +555,10 @@ impl Renderer {
                 body.analytic() as u8 as f64,
                 mode.probe as u8 as f64,
             ),
-            shadow_origin.extend(0.),
+            shadow_origin.extend(
+                (body.environment.clouds_km.is_some()
+                    && crate::earth::options().cloud_mode.balanced()) as u8 as f64,
+            ),
         ]
         .map(|v| v.as_vec4().to_array());
         self.queue
@@ -506,9 +571,14 @@ impl Renderer {
                 &self.queue,
                 &view,
                 (!mode.mask && !body.analytic()).then_some(terrain),
-                shadows,
+                shadows.then_some(fixed - shadow_origin),
                 self.timer.as_ref().map(|t| &t.queries),
             );
+            if transport > 0.
+                && let Some(aerial) = &scene.aerial
+            {
+                aerial.draw(&mut encoder);
+            }
             if !mode.mask
                 && !mode.coverage
                 && mode.disc_probe.is_none()
@@ -526,7 +596,15 @@ impl Renderer {
                     ..Default::default()
                 });
                 clouds.draw(&mut pass);
+                drop(pass);
+                if let Some(history) = &mut scene.history {
+                    history.draw(self, &mut encoder, terrain, pose, mode);
+                }
+            } else if let Some(history) = &mut scene.history {
+                history.invalidate();
             }
+        } else if let Some(history) = &mut scene.history {
+            history.invalidate();
         }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -567,8 +645,14 @@ impl Renderer {
             pass.set_viewport(x, y, w, h, 0., 1.);
             d.present.draw(&mut pass);
             drop(pass);
-            self.queue.submit([encoder.finish()]);
+            let submitted = self.queue.submit([encoder.finish()]);
             surface.present();
+            crate::startup::first_present();
+            // Before vsync starts throttling drawables the driver can queue
+            // dozens of frames. Keep one frame of overlap with the CPU.
+            if let Some(previous) = d.last.replace(Some(submitted)) {
+                self.device.poll(PollType::wait_for(previous)).unwrap();
+            }
         } else {
             self.queue.submit([encoder.finish()]);
         }

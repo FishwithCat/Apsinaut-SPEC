@@ -70,7 +70,6 @@ impl Key {
     // reprojection moves the other coordinate by strictly less than half a cell.
     pub fn neighbors(self) -> [Self; 4] {
         let n = 1 << self.level;
-        let mut p = self.direction(N / 2, N / 2);
         let k = (self.face / 2) as usize;
         [0, 1, 2, 3].map(|edge| {
             let mut key = self;
@@ -81,11 +80,9 @@ impl Key {
                 return key;
             }
             let axis = (k + 1 + edge / 2) % 3;
-            let saved = p[axis];
+            let mut p = self.direction(N / 2, N / 2);
             p[axis] = sign as f64 * (1. + 1. / n as f64);
-            let other = Self::at(p, self.level);
-            p[axis] = saved;
-            other
+            Self::at(p, self.level)
         })
     }
 }

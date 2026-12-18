@@ -1,0 +1,21 @@
+version,name,start_s,interval_ms,timing
+optimized,cold,0.044042,115.312,
+optimized,warm,0.019923,82.068,
+optimized,A2,0.02433,77.411,
+window,warm,0.038801,65.547,
+window,up,0.037167,81.281,
+window,hover,0.040203,99.617,
+window,top,0.036868,98.193,
+window,turn,0.03636,99.429,
+window,return,0.035566,92.336,
+final,cold,0.041203,249.974,hitch at_ms=2415.817 interval_ms=249.974 simulation_ms=0.123 draw_present_ms=249.822 other_ms=0.029
+final,warm,0.031637,130.769,hitch at_ms=1568.704 interval_ms=130.769 simulation_ms=0.297 draw_present_ms=130.446 other_ms=0.026
+final,A2,0.039389,182.103,hitch at_ms=1667.713 interval_ms=182.103 simulation_ms=0.057 draw_present_ms=182.019 other_ms=0.026
+final,up,0.041221,96.261,hitch at_ms=1636.408 interval_ms=96.261 simulation_ms=0.188 draw_present_ms=96.046 other_ms=0.028
+final,down,0.050879,199.332,hitch at_ms=1633.338 interval_ms=199.332 simulation_ms=0.177 draw_present_ms=199.125 other_ms=0.030
+final,base,0.037248,98.466,hitch at_ms=1502.467 interval_ms=98.466 simulation_ms=0.452 draw_present_ms=97.970 other_ms=0.044
+final,hover,0.047408,233.273,hitch at_ms=1866.451 interval_ms=233.273 simulation_ms=0.115 draw_present_ms=233.102 other_ms=0.056
+final,top,0.04517,163.96,hitch at_ms=1550.794 interval_ms=163.960 simulation_ms=0.139 draw_present_ms=163.795 other_ms=0.025
+final,turn,0.042234,166.401,hitch at_ms=1573.440 interval_ms=166.401 simulation_ms=0.275 draw_present_ms=166.086 other_ms=0.039
+final,return,0.047944,182.573,hitch at_ms=1575.346 interval_ms=182.573 simulation_ms=0.368 draw_present_ms=182.159 other_ms=0.046
+daylight,down,3.567242,201.747,hitch at_ms=5215.214 interval_ms=201.747 simulation_ms=0.356 draw_present_ms=16.304 other_ms=185.087

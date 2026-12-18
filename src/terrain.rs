@@ -6,7 +6,8 @@ use crate::{
     tiles::{Key, POINTS, indices},
 };
 use bevy_math::DVec3;
-use std::{cell::RefCell, collections::HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::cell::RefCell;
 use wgpu::{util::DeviceExt, *};
 
 pub const NEAR_SIZE: u32 = 1536;
@@ -22,6 +23,13 @@ pub fn mesh_origin(shape: Ellipsoid, site: Site, ground: f64) -> DVec3 {
     // allow a few AGLs of travel per cell. At 500 m AGL the maximum
     // half-cell is 512 m, well below a pixel of f32 round-off at that range.
     let clearance = (site.h - ground).max(1.);
+    // Once airborne keep the grid on the surface under the observer.
+    // A vertical climb then changes the eye uniform, not every vertex.
+    // A 4096 m cell has at most 3.55 km diagonal offset, <0.001 m
+    // f32 rounding at the 512 m transition. Keep orbital origins local.
+    if (512. ..32768.).contains(&clearance) {
+        return (Site { h: ground, ..site }.ecef(shape) / 4096.).round() * 4096.;
+    }
     let exponent = (clearance.log2().floor() as i32 + 2).clamp(4, 12);
     let cell = 2f64.powi(exponent);
     (site.ecef(shape) / cell).round() * cell
@@ -34,6 +42,7 @@ struct VertexCache {
     generation: u64,
     next: usize,
     changed: Vec<Key>,
+    contact_dirty: bool,
 }
 
 impl VertexCache {
@@ -84,7 +93,8 @@ pub struct Mesh {
     stone_shadow: Pipeline,
     vertices: Buffer,
     cache: RefCell<VertexCache>,
-    patterns: Vec<(Buffer, u32)>,
+    terrain_indices: Buffer,
+    patterns: [std::ops::Range<u32>; 16],
     stone_vertices: Buffer,
     stone_indices: Buffer,
     stone_count: u32,
@@ -113,7 +123,9 @@ impl Mesh {
                     dimension: TextureDimension::D2,
                     format,
                     view_formats: &[],
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    usage: TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::COPY_SRC,
                 })
                 .create_view(&Default::default())
         };
@@ -196,15 +208,15 @@ impl Mesh {
                 mapped_at_creation: false,
             })
         };
-        let patterns = (0..16)
-            .map(|mask| {
-                let data = indices(mask);
-                (
-                    upload(BufferUsages::INDEX, bytemuck::cast_slice(&data)),
-                    data.len() as u32,
-                )
-            })
-            .collect();
+        // Every pattern addresses the same 33² vertices. Bind once per pass
+        // and select a range, preserving triangle and tile order.
+        const { assert!(POINTS <= u16::MAX as usize) };
+        let mut faces_by_mask = Vec::new();
+        let patterns = std::array::from_fn(|mask| {
+            let begin = faces_by_mask.len() as u32;
+            faces_by_mask.extend(indices(mask).into_iter().map(|i| i as u16));
+            begin..faces_by_mask.len() as u32
+        });
         let (mut stones, mut faces) = rocks::shape();
         let stone_count = faces.len() as u32;
         rocks::add_tuft(&mut stones, &mut faces);
@@ -215,6 +227,7 @@ impl Mesh {
             stone_shadow: pipeline("stone_shadow", true, true),
             vertices: stream(SLOTS as u64 * TILE_BYTES),
             cache: RefCell::default(),
+            terrain_indices: upload(BufferUsages::INDEX, bytemuck::cast_slice(&faces_by_mask)),
             patterns,
             stone_vertices: upload(BufferUsages::VERTEX, bytemuck::cast_slice(&stones)),
             stone_indices: upload(BufferUsages::INDEX, bytemuck::cast_slice(&faces)),
@@ -235,9 +248,10 @@ impl Mesh {
         queue: &Queue,
         view: &BodyView,
         terrain: Option<&Surface>,
-        shadows: bool,
+        shadow_anchor: Option<DVec3>,
         timer: Option<&QuerySet>,
     ) {
+        let shadows = shadow_anchor.is_some();
         let mut cache = self.cache.borrow_mut();
         let mut instances = Vec::new();
         let mut tiles = Vec::new();
@@ -247,8 +261,11 @@ impl Mesh {
         if let Some(surface) = terrain {
             tiles.extend_from_slice(&surface.visible);
             visible = tiles.len();
-            if shadows {
-                tiles.extend_from_slice(&surface.casters);
+            if let Some(anchor) = shadow_anchor {
+                tiles.extend(surface.casters.iter().copied().filter(|&(k, _)| {
+                    surface.casts_far(k, anchor, pose.sun)
+                        || (k.level >= 17 && surface.casts_contact(k, eye, pose.sun))
+                }));
             }
 
             // Invalidate exactly the moving contact patch, including
@@ -285,7 +302,19 @@ impl Mesh {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         }
         // 0 = rock/contact map, 1 = crater map, 2 = camera G-buffer.
-        let first = if shadows { 0 } else { 2 };
+        // A fully empty near cascade stays clear until another caster
+        // enters it. Clear once on exit to avoid sampling stale depths.
+        let first = if shadows {
+            let occupied = !instances.is_empty()
+                || tiles.iter().any(|&(k, _)| {
+                    k.level >= 17 && terrain.unwrap().casts_contact(k, eye, pose.sun)
+                });
+            let clear = cache.contact_dirty;
+            cache.contact_dirty = occupied;
+            u32::from(!occupied && !clear)
+        } else {
+            2
+        };
         for layer in first..=2 {
             let camera = layer == 2;
             let target = [&self.contacts, &self.cliffs, &self.depth][layer as usize];
@@ -323,6 +352,7 @@ impl Mesh {
                 self.shadow.bind(&mut pass)
             }
             pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_index_buffer(self.terrain_indices.slice(..), IndexFormat::Uint16);
             for (i, &(k, mask)) in tiles.iter().enumerate() {
                 if camera && i >= visible {
                     break;
@@ -330,15 +360,17 @@ impl Mesh {
                 if (layer == 0
                     && (k.level < 17
                         || !terrain.is_some_and(|s| s.casts_contact(k, eye, pose.sun))))
-                    || (layer == 1 && k.level < 11)
+                    || (layer == 1
+                        && (k.level < 11
+                            || !terrain
+                                .unwrap()
+                                .casts_far(k, shadow_anchor.unwrap(), pose.sun)))
                 {
                     continue;
                 }
-                let (indices, count) = &self.patterns[mask];
-                pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
                 let instance = if camera { mask as u32 } else { layer };
                 pass.draw_indexed(
-                    0..*count,
+                    self.patterns[mask].clone(),
                     (cache.slots[&k] * POINTS) as i32,
                     instance..instance + 1,
                 );
@@ -411,7 +443,7 @@ fn airborne_origin_limits_uploads_and_near_ground_roundoff() {
         }
         prev = origin;
     }
-    assert!(changes < 10);
+    assert_eq!(changes, 1);
     for h in [1.7, 1162.7, 4050., 8850.] {
         let site = Site {
             h,
