@@ -5,6 +5,7 @@ mod bench;
 mod bodies;
 mod cache;
 mod capture;
+mod clock;
 mod diagnostics;
 mod earth;
 mod flight;
@@ -30,17 +31,19 @@ mod water;
 
 const USAGE: &str =
     "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
+[--date YYYY-MM-DDTHH:MM:SSZ] [--time-scale 1..86400] [--paused] [--space]
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
 apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|views|bench|movie|errors|errors16|ablate|reference
 [--terrain-lod adaptive|hysteresis|morph] [--segments all|up,down,mountain,...] [--timeline]
 [--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
-apsinaut --tour sunset|scan [--once]
-apsinaut --frames flight|compare|sunset|scan (raw RGBA 1600x1000 30 fps to stdout)
+apsinaut --tour sunset|scan|day|spin [--once]
+apsinaut --frames flight|compare|sunset|scan|day|spin (raw RGBA 1600x1000 30 fps to stdout)
 
 9 sunlit globe, H fit globe, drag rotate, scroll/pinch zoom, double-click to land
 right-click lock, L toggle center lock, U unlock, V level view, J enter latitude,longitude, F light this side
+O enter UTC, backquote pause/resume clock, ; and quote halve/double clock rate, backslash toggle space, PageUp/Down seek ±5s
 Tab next body, WASD move, E/Q ascend/descend, arrows look, +/- speed, [ ] sun
 comma/period exposure, Z/X field of view, C clear sky, I toggle imagery, M terrain mesh, K inspect cursor, N cloud diagnostics, Y history diagnostics (--cloud-mode history), 0 reset photo settings
 1-8 presets (7 low sun, 8 coast), T rim walk, Space pause/resume, R restart, G grid, B clear, P capture, Esc quit";
@@ -53,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut selected = None;
     let mut sphere = false;
     let mut start = None;
+    let mut clock = None;
     let mut tour = None;
     let mut replay = None;
     let mut record = None;
@@ -78,6 +82,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--date" | "--time-scale" | "--paused" | "--space" => {
+                let c = clock.get_or_insert_with(|| clock::Clock {
+                    paused: false,
+                    lighting: planet::Lighting::Date,
+                    ..Default::default()
+                });
+                match arg.as_str() {
+                    "--date" => {
+                        c.seconds = clock::parse_utc(&args.next().ok_or(USAGE)?)
+                            .ok_or("expected UTC YYYY-MM-DDTHH:MM:SSZ in years 1800..2199")?
+                    }
+                    "--time-scale" => c.rate = args.next().ok_or(USAGE)?.parse()?,
+                    "--paused" => c.paused = true,
+                    _ => c.frame = planet::Frame::Space,
+                }
+                if !c.valid() {
+                    return Err(USAGE.into());
+                }
+            }
             "--timeline" => startup::start(entered),
             "--terrain-lod" => {
                 options.lod = match args.next().as_deref() {
@@ -176,6 +199,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .into_iter()
     .filter(|v| *v)
     .count();
+    if let Some(c) = clock {
+        if track.is_some() || outputs != 0 {
+            return Err("time options require live navigation".into());
+        }
+        if c.frame == planet::Frame::Space {
+            if matches!(start, Some(viewer::Start::Jump(_))) {
+                return Err("landing locks to the body, incompatible with --space".into());
+            }
+            start = Some(viewer::Start::Globe);
+        }
+    }
     if segments.is_some() && review.is_none()
         || start.is_some() && (track.is_some() || outputs != 0)
         || outputs > 1
@@ -234,7 +268,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     viewer::run(
         catalog,
         body,
-        start.unwrap_or(viewer::Start::Route(track)),
+        viewer::Launch {
+            start: start.unwrap_or(viewer::Start::Route(track)),
+            clock,
+        },
         record,
         once,
         grid,

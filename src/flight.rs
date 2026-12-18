@@ -5,213 +5,17 @@ use bevy_ecs::prelude::*;
 use bevy_math::{DVec2, DVec3};
 use std::{
     f64::consts::FRAC_PI_2,
-    fs,
     io::{self, Write},
 };
 
 pub use crate::routes::*;
-const LEGACY: &str =
-    "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z";
-const PHOTO_HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z,ev,hfov_deg,clear";
-pub const HEADER: &str = "seconds,latitude_rad,longitude_rad,height_m,yaw_rad,pitch_rad,sun_x,sun_y,sun_z,ev,hfov_deg,clear,body,version";
-pub fn write_sample(out: &mut impl Write, t: f64, p: Pose, body: BodyDefinition) -> io::Result<()> {
-    let Site { lat, lon, h } = p.site;
-    writeln!(
-        out,
-        "{t},{lat},{lon},{h},{},{},{},{},{},{},{},{},{},{}",
-        p.yaw,
-        p.pitch,
-        p.sun.x,
-        p.sun.y,
-        p.sun.z,
-        p.photo.ev,
-        p.photo.hfov,
-        p.photo.clear as u8,
-        body.name(),
-        body.layer.version
-    )
-}
-
-pub struct Track(Vec<(f64, Pose, BodyDefinition)>);
-impl Track {
-    pub fn load(path: &str, catalog: &Catalog) -> Result<Self, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        Self::parse(&text, catalog)
-    }
-
-    pub fn tour(name: &str, body: BodyDefinition) -> Result<Self, String> {
-        let duration = match name {
-            "sunset" => 12,
-            "scan" => 20,
-            _ => return Err(format!("unknown tour {name}")),
-        };
-        let mut samples = Vec::new();
-        for i in 0..=duration * 30 {
-            let t = i as f64 / 30.;
-            let u = smooth(t / duration as f64);
-            let mut p = preset(body, 5);
-            if name == "sunset" {
-                let up = p.site.enu()[2];
-                let horizontal = (p.sun - up * up.dot(p.sun)).normalize();
-                let (s, c) = (p.pitch + (2.34 - 4. * u).to_radians()).sin_cos();
-                p.sun = horizontal * c + up * s;
-            } else {
-                p = preset(body, 6);
-                p.site.h = 200_000. + 600_000. * u;
-                let r = body
-                    .environment
-                    .atmosphere
-                    .map_or(body.shape.a, |atm| atm.radius * 1000.);
-                p.pitch = -(r / (r + p.site.h)).acos();
-                p.yaw = (u - 0.5) * 1.4;
-            }
-            samples.push((t, p, body));
-        }
-        Ok(Self(samples))
-    }
-
-    fn parse(text: &str, catalog: &Catalog) -> Result<Self, String> {
-        let mut lines = text.lines();
-        let (legacy, tagged) = match lines.next() {
-            Some(LEGACY) => (true, false),
-            Some(PHOTO_HEADER) => (false, false),
-            Some(HEADER) => (false, true),
-            _ => return Err("incorrect replay header".into()),
-        };
-        let mut samples = vec![];
-        let mut last = -1.;
-        for (i, line) in lines.enumerate() {
-            let invalid = || format!("bad sample at line {}", i + 2);
-            let (line, body) = if tagged {
-                let (line, version) = line.rsplit_once(',').ok_or_else(invalid)?;
-                let (line, name) = line.rsplit_once(',').ok_or_else(invalid)?;
-                let body = if name == CHECK.name() {
-                    CHECK
-                } else {
-                    catalog.get(name)?
-                };
-                let version = version.parse::<u32>().map_err(|_| invalid())?;
-                if version != body.layer.version && !(body == EARTH && version == 20261218) {
-                    return Err(format!(
-                        "dataset version mismatch for {name} at line {}",
-                        i + 2
-                    ));
-                }
-                (line, body)
-            } else {
-                (line, catalog.get(EARTH.name())?)
-            };
-            let v: Vec<f64> = line
-                .split(',')
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .map_err(|_| invalid())?;
-            let photo = match (&v[..], legacy) {
-                ([_, _, _, _, _, _, _, _, _], true) => Photo::default(),
-                ([_, _, _, _, _, _, _, _, _, ev, hfov, clear], false)
-                    if (-4.0..=4.).contains(ev)
-                        && (35.0..=90.).contains(hfov)
-                        && matches!(*clear, 0.0 | 1.0) =>
-                {
-                    Photo {
-                        ev: *ev,
-                        hfov: *hfov,
-                        clear: *clear == 1.,
-                    }
-                }
-                _ => return Err(invalid()),
-            };
-            let &[t, lat, lon, h, yaw, pitch, x, y, z, ..] = v.as_slice() else {
-                return Err(invalid());
-            };
-            let sun = DVec3::new(x, y, z);
-            if !v.iter().all(|x| x.is_finite())
-                || t <= last
-                || (i == 0 && t != 0.)
-                || lat.abs() > FRAC_PI_2
-                || pitch.abs() > FRAC_PI_2
-                || !(body.min_height + EYE_HEIGHT..=body.ceiling()).contains(&h)
-                || (sun.length() - 1.).abs() > 1e-6
-            {
-                return Err(invalid());
-            }
-            samples.push((
-                t,
-                Pose {
-                    site: Site { lat, lon, h },
-                    photo,
-                    yaw,
-                    pitch,
-                    sun,
-                },
-                body,
-            ));
-            last = t;
-        }
-        if samples.is_empty() {
-            return Err("empty replay".into());
-        }
-        Ok(Self(samples))
-    }
-    pub fn duration(&self) -> f64 {
-        self.0.last().unwrap().0
-    }
-    pub fn body(&self, t: f64) -> BodyDefinition {
-        self.0[self.0.partition_point(|x| x.0 <= t).saturating_sub(1)].2
-    }
-    pub(crate) fn sample(&self, t: f64) -> Pose {
-        let j = self.0.partition_point(|x| x.0 <= t);
-        if j == 0 {
-            return self.0[0].1;
-        }
-        let (start, a, body) = self.0[j - 1];
-        if t == start {
-            return a;
-        }
-        let Some(&(end, b, next)) = self.0.get(j) else {
-            return a;
-        };
-        if next != body {
-            return a;
-        }
-        let u = (t - start) / (end - start);
-        let lerp = |a: f64, b: f64| a + (b - a) * u;
-        let angle = |a: f64, b: f64| a + u * (b - a).sin().atan2((b - a).cos());
-        let (site, yaw) = if a.site.lat.abs() > 80_f64.to_radians()
-            && a.site.lat * b.site.lat > 0.
-            && b.site.lat.abs() > 80_f64.to_radians()
-        {
-            // Longitude and yaw are individually singular at a pole.
-            // Interpolate both headings in the same transported basis.
-            let site = a.site.along_arc(b.site, u);
-            let mut left = a;
-            let mut right = b;
-            left.move_to(site);
-            right.move_to(site);
-            (site, angle(left.yaw, right.yaw))
-        } else {
-            (
-                Site {
-                    lat: lerp(a.site.lat, b.site.lat),
-                    lon: angle(a.site.lon, b.site.lon),
-                    h: lerp(a.site.h, b.site.h),
-                },
-                angle(a.yaw, b.yaw),
-            )
-        };
-        Pose {
-            site,
-            photo: Photo {
-                ev: lerp(a.photo.ev, b.photo.ev),
-                hfov: lerp(a.photo.hfov, b.photo.hfov),
-                clear: a.photo.clear,
-            },
-            yaw,
-            pitch: lerp(a.pitch, b.pitch),
-            sun: a.sun.lerp(b.sun, u).try_normalize().unwrap_or(a.sun),
-        }
-    }
-}
+mod replay;
+use crate::{
+    clock::Clock,
+    planet::{BodyState, Frame, Lighting},
+};
+use replay::Sample;
+pub use replay::{HEADER, Track, write_sample};
 
 #[derive(Resource)]
 pub struct Flight {
@@ -219,6 +23,12 @@ pub struct Flight {
     pub body: BodyDefinition,
     detail: Option<std::path::PathBuf>,
     pub time: f64,
+    pub clock: Clock,
+    pub state: BodyState,
+    pub cut: u64,
+    track_cut: Option<u64>,
+    clock_residual: f64,
+    time_residual: f64,
     pub playing: bool,
     pub track: Option<Track>,
     pub walk_sun: Option<DVec3>,
@@ -228,20 +38,77 @@ pub struct Flight {
     pub target: Option<Target>,
 }
 impl Flight {
+    pub fn write(&self, out: &mut impl Write, t: f64) -> io::Result<()> {
+        let mut clock = self.clock;
+        clock.paused |= self.replay_held();
+        Sample {
+            t,
+            pose: self.pose,
+            body: self.body,
+            clock,
+            cut: self.cut,
+        }
+        .write(out)
+    }
+
+    pub fn replay_held(&self) -> bool {
+        !self.playing && self.track_cut.is_some()
+    }
+
+    pub fn take_over(&mut self) {
+        self.playing = false;
+        self.track_cut = None;
+    }
+
+    pub fn set_date(&mut self, seconds: f64) {
+        self.take_over();
+        self.clock.seconds = seconds;
+        self.clock.lighting = Lighting::Date;
+        self.clock_residual = 0.;
+        self.cut += 1;
+    }
+
+    pub fn toggle_frame(&mut self) {
+        self.take_over();
+        self.target = None;
+        self.clock.frame = match self.clock.frame {
+            Frame::Body => Frame::Space,
+            Frame::Space => Frame::Body,
+        };
+    }
+
+    pub fn seek(&mut self, seconds: f64) {
+        self.time = seconds.clamp(0., self.duration());
+        self.time_residual = 0.;
+        self.playing = true;
+        self.track_cut = None;
+        self.clock.frame = Frame::Body;
+        self.cut += 1;
+    }
+
+    pub fn toggle_playback(&mut self) {
+        if !self.playing && self.track_cut.is_none() {
+            self.seek(self.time);
+        } else {
+            self.playing = !self.playing;
+        }
+    }
+
     pub fn switch(&mut self, body: BodyDefinition) {
         self.target = None;
         self.body = body;
         self.track = None;
         self.walk_sun = None;
-        self.playing = true;
-        self.time = 0.;
+        self.seek(0.);
+        self.clock = Clock::default();
+        self.clock_residual = 0.;
         self.pose = route(0., body);
         self.land = true;
         self.ground = 0.;
     }
 
     pub fn level_view(&mut self) {
-        self.playing = false;
+        self.take_over();
         self.target = None;
         self.pose.pitch = 0.;
     }
@@ -255,7 +122,7 @@ impl Flight {
     }
 
     pub fn overview(&mut self, height: Option<f64>) {
-        self.playing = false;
+        self.take_over();
         self.target = None;
         self.land = false;
         self.pose.pitch = -FRAC_PI_2;
@@ -266,8 +133,9 @@ impl Flight {
     }
 
     pub fn lock(&mut self, site: Site, descend: bool) {
-        self.playing = false;
+        self.take_over();
         self.land = false;
+        self.clock.frame = Frame::Body;
         self.target = Some(Target::new(
             self.body,
             self.pose,
@@ -287,7 +155,7 @@ impl Flight {
     }
 
     pub fn zoom(&mut self, steps: f64) {
-        self.playing = false;
+        self.take_over();
         self.land = false;
         let factor = (-steps * 0.22).exp();
         if let Some(target) = &mut self.target {
@@ -300,7 +168,7 @@ impl Flight {
     }
 
     pub fn drag(&mut self, from: DVec2, to: DVec2) {
-        self.playing = false;
+        self.take_over();
         self.target = None;
         let agl = (self.pose.site.h - self.ground).max(EYE_HEIGHT);
         drag(&mut self.pose, self.body.shape, from, to, agl);
@@ -336,16 +204,23 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
     let body = flight.body;
     let dt = input.dt.min(0.1);
     if input.solar != 0. {
-        flight.playing = false;
+        flight.take_over();
+        flight.clock.lighting = Lighting::Manual;
         p.sun = bevy_math::DQuat::from_rotation_z(dt * input.solar) * p.sun;
+    }
+    if manual {
+        flight.take_over();
+    }
+    let replay = flight.playing && flight.track.is_some() && flight.walk_sun.is_none();
+    if !replay && !flight.replay_held() {
+        let f = &mut *flight;
+        f.clock.advance(input.dt, &mut f.clock_residual);
     }
     let previous_ground = flight.ground;
     if let Some(target) = &mut flight.target {
         target.step(&mut p, dt, previous_ground, body);
         follow = false;
     } else if manual {
-        flight.playing = false;
-
         p.yaw += input.turn * dt;
         p.pitch = (p.pitch + input.tilt * dt).clamp(-FRAC_PI_2, FRAC_PI_2);
         let [e, n, _] = p.site.enu();
@@ -372,24 +247,40 @@ fn fly(mut flight: ResMut<Flight>, input: Res<Input>, mut surface: NonSendMut<Su
         follow = false;
         on_route = flight.track.is_none() && flight.walk_sun.is_none();
         let end = flight.duration();
-        flight.time = (flight.time + input.dt).min(end);
+        let step = input.dt - flight.time_residual;
+        let next = flight.time + step;
+        flight.time_residual = (next - flight.time) - step;
+        flight.time = next.min(end);
         if let Some(sun) = flight.walk_sun {
             p = rim_walk(flight.time, sun);
             follow = true;
-        } else {
-            if let Some(track) = &flight.track {
-                flight.body = track.body(flight.time);
+        } else if let Some(track) = &flight.track {
+            let sample = track.at(flight.time);
+            if flight.track_cut != Some(sample.cut) || sample.body != flight.body {
+                flight.cut += 1;
             }
-            p = flight.track.as_ref().map_or_else(
-                || route(flight.time, flight.body),
-                |track| track.sample(flight.time),
-            );
+            flight.track_cut = Some(sample.cut);
+            flight.body = sample.body;
+            flight.clock = sample.clock;
+            flight.clock_residual = 0.;
+            p = sample.pose;
+        } else {
+            p = route(flight.time, flight.body);
         }
         if flight.track.is_none() || flight.walk_sun.is_some() {
             p.photo = flight.pose.photo;
         }
         flight.playing = flight.time < end;
     }
+    // Resolve once, before picking, LOD, CPU shadow selection and GPU upload.
+    let state = flight
+        .body
+        .state(flight.clock.seconds, flight.clock.lighting, p.sun);
+    if !replay && flight.clock.frame == Frame::Space {
+        state.hold_in_space(flight.state, &mut p);
+    }
+    p.sun = state.sun;
+    flight.state = state;
     if flight.body != surface.body {
         let mut next = Surface::new(flight.body, flight.detail.as_deref());
         if flight.track.is_some() && !crate::earth::options().interactive {
@@ -443,6 +334,12 @@ pub fn simulation(
         body,
         detail: detail.map(ToOwned::to_owned),
         time: 0.,
+        clock: Clock::default(),
+        state: body.state(0., Lighting::Manual, route(0., body).sun),
+        cut: 0,
+        track_cut: None,
+        time_residual: 0.,
+        clock_residual: 0.,
         playing: true,
         track,
         walk_sun: None,
@@ -546,7 +443,7 @@ mod tests {
     fn replay_below_terrain_is_lifted_to_the_rendered_surface() {
         let mut p = demo(0.);
         p.site.h = 1.7;
-        let app = simulation(EARTH, Some(Track(vec![(0., p, EARTH)])), None);
+        let app = simulation(EARTH, Some(Track(vec![Sample::fixed(0., p, EARTH)])), None);
         let f = app.world().resource::<Flight>();
         assert!(f.ground > 1000.);
         assert_eq!(f.pose.site.h, f.ground + 1.7);
@@ -650,7 +547,7 @@ mod tests {
         let scan = Track::tour("scan", EARTH).unwrap();
         assert_eq!(scan.sample(0.).site.h, 200000.);
         assert_eq!(scan.sample(scan.duration()).site.h, 800000.);
-        for (t, p, _) in scan.0 {
+        for Sample { t, pose: p, .. } in scan.0 {
             assert!((p.pitch.cos() * (R + p.site.h) - R).abs() < 1e-6, "{t}");
         }
     }
@@ -731,7 +628,7 @@ mod tests {
         assert!((f.pose.site.h + 1448.3).abs() < 0.001);
         app.update();
         assert_eq!(app.world().resource::<Flight>().body, EARTH);
-        let old = format!("{PHOTO_HEADER}\n0,0,0,2,0,0,1,0,0,0,60,0");
+        let old = format!("{}\n0,0,0,2,0,0,1,0,0,0,60,0", replay::PHOTO_HEADER);
         assert_eq!(parse(&old).unwrap().body(0.), EARTH);
     }
 
@@ -837,3 +734,6 @@ fn manual_and_recorded_globe_limits() {
     f.zoom(-10.);
     assert_eq!(f.pose.site.h, 50e6);
 }
+
+#[cfg(test)]
+mod time_tests;

@@ -1,5 +1,6 @@
 //! Application catalog and survey coordinates. All angles are east-positive radians.
 use crate::{atmosphere::Atmosphere, geo::*, planet::*};
+use bevy_math::DVec3;
 use std::path::{Path, PathBuf};
 
 pub const R: f64 = 6_371_000.;
@@ -55,7 +56,29 @@ impl Pose {
     }
 }
 
+impl Star {
+    pub fn direction(self, seconds: f64) -> DVec3 {
+        if let Star::Fixed(sun) = self {
+            return sun;
+        }
+        // USNO approximate geocentric solar coordinates, mean equator
+        // and equinox of date. See docs/M2.3.md for time assumptions.
+        let d = seconds / crate::clock::DAY;
+        let g = (357.529 + 0.98560028 * d).to_radians();
+        let l = (280.459 + 0.98564736 * d + 1.915 * g.sin() + 0.020 * (2. * g).sin()).to_radians();
+        let (se, ce) = (23.439 - 0.00000036 * d).to_radians().sin_cos();
+        let (sl, cl) = l.sin_cos();
+        DVec3::new(cl, ce * sl, se * sl)
+    }
+}
+
 pub const EARTH: BodyDefinition = BodyDefinition {
+    spin: Spin {
+        phase: (18.697375_f64 * 15.).to_radians(),
+        period: 86400. * 24. / 24.065709824279,
+        ..Spin::STILL
+    },
+    star: Star::Solar,
     layer: ElevationLayer {
         body: BodyId::new("earth"),
         dataset: Dataset::Survey,
@@ -71,6 +94,8 @@ pub const EARTH: BodyDefinition = BodyDefinition {
     min_height: -650.,
 };
 pub const CHECK: BodyDefinition = BodyDefinition {
+    spin: Spin::STILL,
+    star: Star::Fixed(DVec3::X),
     layer: ElevationLayer {
         body: BodyId::new("sphere"),
         dataset: Dataset::Analytic,
@@ -86,6 +111,13 @@ pub const CHECK: BodyDefinition = BodyDefinition {
     min_height: 0.,
 };
 pub const DRY: BodyDefinition = BodyDefinition {
+    spin: Spin {
+        period: -43200.,
+        phase: 120_f64.to_radians(),
+        pole: DVec3::new(0., 0.6, 0.8),
+        ..Spin::STILL
+    },
+    star: Star::Fixed(DVec3::X),
     layer: ElevationLayer {
         body: BodyId::new("dry-test"),
         dataset: Dataset::Relief { seed: 81723 },
@@ -141,7 +173,7 @@ impl Catalog {
             }
             let invalid = || format!("invalid body on line {}", i + 1);
             let fields: Vec<_> = line.split(',').map(str::trim).collect();
-            let [id, radius, seed, version, top] = fields.as_slice() else {
+            let [id, radius, seed, version, top, extra @ ..] = fields.as_slice() else {
                 return Err(invalid());
             };
             let a = radius.parse::<f64>().map_err(|_| invalid())?;
@@ -163,6 +195,30 @@ impl Catalog {
                 return Err(invalid());
             }
             let mut body = DRY;
+            if !extra.is_empty() {
+                let values = extra
+                    .iter()
+                    .map(|v| v.parse::<f64>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| invalid())?;
+                let &[epoch, x, y, z, phase, period] = values.as_slice() else {
+                    return Err(invalid());
+                };
+                if !values.iter().all(|v| v.is_finite())
+                    || epoch.abs() > 1e10
+                    || phase.abs() > std::f64::consts::TAU
+                    || (period != 0. && period.abs() < 1.)
+                {
+                    return Err(invalid());
+                }
+                let pole = DVec3::new(x, y, z).try_normalize().ok_or_else(invalid)?;
+                body.spin = Spin {
+                    epoch,
+                    pole,
+                    phase,
+                    period,
+                };
+            }
             body.layer = ElevationLayer {
                 body: BodyId::new(id),
                 dataset: Dataset::Relief { seed },
@@ -265,5 +321,25 @@ mod tests {
         ] {
             assert!(catalog.extend(invalid).is_err());
         }
+    }
+}
+
+#[test]
+fn catalog_spin_extension() {
+    let mut catalog = Catalog::default();
+    catalog
+        .extend("retro,500000,12,1,0,123,0,2,0,1.25,-4000\nstill,500000,12,1,0,0,0,0,1,0,0")
+        .unwrap();
+    let spin = catalog.get("retro").unwrap().spin;
+    assert_eq!(spin.pole, DVec3::Y);
+    assert_eq!(spin.angle(123.), 1.25);
+    assert_eq!(spin.period, -4000.);
+    assert_eq!(catalog.get("still").unwrap().spin, Spin::STILL);
+    for extra in ["1", "0,0,0,0,0,0", "NaN,0,0,1,0,0", "0,0,0,1,0,inf"] {
+        assert!(
+            catalog
+                .extend(&format!("bad,500000,12,1,0,{extra}"))
+                .is_err()
+        );
     }
 }

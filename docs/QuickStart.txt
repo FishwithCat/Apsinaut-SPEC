@@ -1,4 +1,4 @@
-Apsinaut   /   M2.2
+Apsinaut   /   M2.3
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -7,6 +7,13 @@ Apple Silicon · Metal · 1600 × 1000
 前 15 秒在基拉韦厄火山口西缘步移。约 23–28 秒穿越云层，55 秒升至
 400 km，转向地平线，75 秒开始下降，115 秒回到原地。演示全程固定太阳。
 按空格暂停或继续，R 从头播放，Esc 退出。转头、移动或选机位即手动接管。
+
+昼夜与自转
+按 9 到全盘，再按 O 输入 2026-03-20T18:00:00Z 并回车。按反引号启动或暂停时钟。
+英文单引号加倍，英文分号减半。按反斜杠切换 Body 地表固连与 Space 空间固定。
+锁定地点会回到 Body。F 或方括号改用手动太阳。再次输入 UTC 日期恢复日期日照。
+空格控制路线或回放，Page Up / Page Down 前进或后退 5 秒。Tab 重置时钟和锁定。
+用下面的 day 和 spin 命令对照同一天。每段 12 秒，7200 倍速。
 
 全球浏览
 9   正下视日照全景，地球为 36,000 km。H 按当前视场角拉回全景，保留日照和航向。
@@ -39,6 +46,8 @@ P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Fin
 在终端进入解压目录后可运行
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --globe
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --goto 35.3606,138.7274
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --tour day --once
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --tour spin --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --tour sunset --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --tour scan --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv

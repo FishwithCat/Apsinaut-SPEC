@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+const DYNAMIC: [(&str, usize); 2] = [("day", 12), ("spin", 12)];
 const SEGMENTS: [(&str, usize); 12] = [
     ("A1", 8),
     ("A2", 8),
@@ -127,6 +128,17 @@ fn views(
             screenshot(renderer, &format!("{name}{suffix}"))?;
         }
     }
+    if !ablate && renderer.reference_samples.is_none() {
+        for (name, _) in DYNAMIC {
+            let track = Track::tour(name, EARTH).unwrap();
+            for t in [0, 3, 6, 9] {
+                let p = track.sample(f64::from(t));
+                terrain.settle(p);
+                renderer.draw(p, Mode::default(), terrain);
+                screenshot(renderer, &format!("{name}-{t}"))?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -144,6 +156,11 @@ pub fn run(
                 .filter(|(s, _)| {
                     (list == "all" && *s != "mountain") || list.split(',').any(|v| v == *s)
                 })
+                .chain(
+                    DYNAMIC
+                        .into_iter()
+                        .filter(|(s, _)| list.split(',').any(|v| v == *s)),
+                )
                 .collect()
         },
     );
@@ -208,7 +225,17 @@ pub fn run(
         }
     )?;
     for (segment, duration) in selected {
-        let initial = pose_at(segment, 0., &scan);
+        let dynamic = DYNAMIC
+            .iter()
+            .any(|(s, _)| *s == segment)
+            .then(|| Track::tour(segment, EARTH))
+            .transpose()?;
+        let pose = |t| {
+            dynamic
+                .as_ref()
+                .map_or_else(|| pose_at(segment, t, &scan), |d| d.sample(t))
+        };
+        let initial = pose(0.);
         terrain.settle(initial);
         let mut track = BufWriter::new(File::create(format!("runs/{segment}.csv"))?);
         writeln!(track, "{HEADER}")?;
@@ -227,7 +254,7 @@ pub fn run(
         for i in 0..duration * 30 {
             let begin = Instant::now();
             let t = i as f64 / 30.;
-            let mut p = pose_at(segment, t, &scan);
+            let mut p = pose(t);
             terrain.select_cut(p);
             if matches!(segment, "up" | "down") {
                 place(
@@ -306,7 +333,11 @@ pub fn run(
                     out.write_all(&pixels)?;
                 }
             }
-            write_sample(&mut track, t, p, EARTH)?;
+            if let Some(d) = &dynamic {
+                d.write_at(&mut track, t, p)?;
+            } else {
+                write_sample(&mut track, t, p, EARTH)?;
+            }
         }
         track.flush()?;
         csv.flush()?;

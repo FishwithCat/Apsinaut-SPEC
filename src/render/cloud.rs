@@ -111,7 +111,7 @@ pub(super) struct History {
     color: Texture,
     depth: Texture,
     transform: Buffer,
-    previous: Option<(Pose, u64, Option<f64>)>,
+    previous: Option<(Pose, u64, Option<f64>, u64)>,
 }
 
 fn compatible(last: Pose, now: Pose, dt: f64) -> bool {
@@ -186,7 +186,7 @@ impl History {
         p: Pose,
         mode: Mode,
     ) {
-        let (last, generation, time) = self.previous.unwrap_or((p, 0, None));
+        let (last, generation, time, cut) = self.previous.unwrap_or((p, 0, None, 0));
         let dt = match (mode.time, time) {
             (Some(now), Some(old)) => now - old,
             (None, None) => 0.,
@@ -197,7 +197,9 @@ impl History {
         // The frozen weather field has exactly zero advection.
         let wind_mps = DVec3::ZERO;
         let offset = p.site.ecef(shape) - last.site.ecef(shape) - wind_mps * dt;
-        let valid = generation == terrain.generation
+        let valid = self.previous.is_some()
+            && cut == mode.cut
+            && generation == terrain.generation
             && compatible(last, p, dt)
             && offset.length() < 250.
             && p.site.h < 100_000.
@@ -226,7 +228,7 @@ impl History {
             self.invalidate();
             return;
         }
-        self.previous = Some((p, terrain.generation, mode.time));
+        self.previous = Some((p, terrain.generation, mode.time, mode.cut));
         encoder.copy_texture_to_texture(
             if matches!(mode.probe, Probe::HistoryStats) {
                 &self.raw

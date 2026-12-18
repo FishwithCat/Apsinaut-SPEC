@@ -20,6 +20,7 @@ const SIZE: Extent3d = Extent3d {
 pub struct Mode {
     pub empty: bool,
     pub time: Option<f64>,
+    pub cut: u64,
     pub probe: Probe,
     pub grid: bool,
     pub wire: bool,
@@ -481,8 +482,7 @@ impl Renderer {
         }
         let [right, up, forward] = pose.camera();
         let scale = (pose.photo.hfov.to_radians() / 2.).tan();
-        let state = body.state(pose);
-        let eye = (pose.site.ecef(shape) - state.center) / shape.a;
+        let eye = pose.site.ecef(shape) / shape.a;
         let qz = (shape.a / shape.b).powi(2);
         let g = eye * bevy_math::DVec3::new(1., 1., qz);
         let fixed = pose.site.ecef(shape);
@@ -525,7 +525,8 @@ impl Renderer {
             let cell = 16. / crate::terrain::NEAR_SIZE as f64;
             axis.extend(shadow_origin.dot(axis).rem_euclid(cell))
         };
-        let light = state.rotation.inverse() * state.sun;
+        // Flight resolved the light once, before mesh selection and shadow culling.
+        let light = pose.sun;
         let transport = if scene.aerial.is_some() && crate::earth::options().cloud_mode.balanced() {
             let height_km = (eye.dot(g).sqrt() - 1.) * shape.a * 0.001;
             body.environment

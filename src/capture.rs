@@ -55,7 +55,11 @@ pub fn run(
             app.update();
             app.world().resource::<Flight>().pose
         };
-        write_sample(&mut track, t, p, body)?;
+        if paired {
+            write_sample(&mut track, t, p, body)?;
+        } else {
+            app.world().resource::<Flight>().write(&mut track, t)?;
+        }
         let terrain = app.world().non_send_resource::<Surface>();
         renderer.draw(p, Mode::default(), terrain);
         let pixels = renderer.pixels();

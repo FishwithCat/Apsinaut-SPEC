@@ -1,5 +1,9 @@
 use crate::{bodies::*, flight::*, planet::BodyDefinition, render::*, surface::Surface, verify};
 use crate::{
+    clock::{self, Clock},
+    planet::{Frame, Lighting},
+};
+use crate::{
     geo::{CENTER, Photo, Site, Viewport},
     navigation::coordinates,
 };
@@ -69,6 +73,11 @@ impl Pointer {
     }
 }
 
+pub struct Launch {
+    pub start: Start,
+    pub clock: Option<Clock>,
+}
+
 pub enum Start {
     Route(Option<Track>),
     Globe,
@@ -85,6 +94,7 @@ struct Viewer {
     mode: Mode,
     pointer: Pointer,
     entry: Option<String>,
+    entering_date: bool,
     last: Instant,
     title_time: Instant,
     record: Option<BufWriter<File>>,
@@ -119,7 +129,15 @@ impl Viewer {
                 entry.pop();
             }
             Enter | NumpadEnter => {
-                if let Some(site) = coordinates(entry) {
+                if self.entering_date {
+                    if let Some(seconds) = clock::parse_utc(entry) {
+                        self.app
+                            .world_mut()
+                            .resource_mut::<Flight>()
+                            .set_date(seconds);
+                        self.entry = None;
+                    }
+                } else if let Some(site) = coordinates(entry) {
                     self.app.world_mut().resource_mut::<Flight>().jump(site);
                     self.entry = None;
                 }
@@ -128,7 +146,12 @@ impl Viewer {
                 if let Some(s) = text
                     && entry.len() < 48
                 {
-                    entry.extend(s.chars().filter(|c| "0123456789+-,. ".contains(*c)));
+                    let allowed = if self.entering_date {
+                        "0123456789-:TtZz"
+                    } else {
+                        "0123456789+-,. "
+                    };
+                    entry.extend(s.chars().filter(|c| allowed.contains(*c)));
                 }
             }
         }
@@ -192,37 +215,55 @@ impl Viewer {
         let mut f = self.app.world_mut().resource_mut::<Flight>();
         match key {
             Escape => el.exit(),
-            KeyJ => {
+            KeyO | KeyJ => {
+                self.entering_date = key == KeyO;
                 self.entry = Some(String::new());
                 self.keys.clear();
                 f.playing = false;
-                f.target = None;
+                if key == KeyJ {
+                    f.target = None;
+                }
+            }
+            Backslash => f.toggle_frame(),
+            Backquote | Semicolon | Quote => {
+                if f.track.is_some() {
+                    f.take_over();
+                }
+                match key {
+                    Backquote => f.clock.paused = !f.clock.paused,
+                    Semicolon => f.clock.rate = (f.clock.rate * 0.5).max(1.),
+                    _ => f.clock.rate = (f.clock.rate * 2.).min(clock::MAX_RATE),
+                }
+            }
+            PageUp | PageDown => {
+                let t = f.time + if key == PageUp { 5. } else { -5. };
+                f.seek(t);
             }
             KeyL | KeyU => f.target = None,
             KeyH | Home => f.overview(None),
             Digit9 => f.globe(),
             KeyV => f.level_view(),
             KeyF => {
-                f.playing = false;
+                f.take_over();
+                f.clock.lighting = Lighting::Manual;
                 f.pose.sun = f.pose.site.enu()[2];
             }
             Tab => {
                 let body = self.catalog.next(f.body);
                 f.switch(body);
             }
-            Space => f.playing = !f.playing,
+            Space => f.toggle_playback(),
             KeyT if f.body == EARTH => {
                 f.walk_sun = Some(f.pose.sun);
-                f.time = 0.;
-                f.playing = true;
+                f.seek(0.);
             }
             KeyR => {
                 f.walk_sun = None;
-                f.time = 0.;
-                f.playing = true;
+                f.seek(0.);
             }
             Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 => {
-                f.playing = false;
+                f.take_over();
+                f.clock.frame = Frame::Body;
                 f.target = None;
                 f.land = matches!(key, Digit1 | Digit7);
                 f.ground = 0.;
@@ -301,7 +342,12 @@ impl Viewer {
         let f = self.app.world().resource::<Flight>();
         let renderer = self.renderer.as_ref().unwrap();
         let surface = self.app.world().non_send_resource::<Surface>();
-        self.mode.time = Some(f.time);
+        self.mode.time = Some(if f.clock.lighting == Lighting::Manual && f.clock.paused {
+            f.time
+        } else {
+            f.clock.seconds
+        });
+        self.mode.cut = f.cut;
         renderer.draw(f.pose, self.mode, surface);
         self.last_work = [
             (updated - now).as_secs_f64(),
@@ -315,7 +361,7 @@ impl Viewer {
                 verify::screenshot(renderer, "capture")?;
                 let mut file = File::create("runs/capture.csv")?;
                 writeln!(file, "{HEADER}")?;
-                write_sample(&mut file, 0., f.pose, f.body)?;
+                f.write(&mut file, 0.)?;
                 Ok(())
             };
             if let Err(e) = save() {
@@ -324,11 +370,17 @@ impl Viewer {
         }
         if let Some(out) = &mut self.record {
             self.recorded += dt;
-            write_sample(out, self.recorded, f.pose, f.body).expect("write recording");
+            f.write(out, self.recorded).expect("write recording");
         }
         let window = self.window.as_ref().unwrap();
         if let Some(entry) = &self.entry {
-            let hint = if coordinates(entry).is_some() {
+            let hint = if self.entering_date {
+                if clock::parse_utc(entry).is_some() {
+                    "Enter to set UTC"
+                } else {
+                    "YYYY-MM-DDTHH:MM:SSZ (1800–2199)"
+                }
+            } else if coordinates(entry).is_some() {
                 "Enter to fly"
             } else {
                 "latitude [-90,90], longitude [-180,180]"
@@ -366,7 +418,23 @@ impl Viewer {
             let imagery = renderer.imagery().map_or(String::new(), |s| {
                 format!("{} {}/{}", s.label, s.ready, s.wanted)
             });
-            window.set_title(&format!("Apsinaut   ·   {kind}   {imagery}   {state}  {:.1}s   EV {:+.2}  {:.0}° {}    h {:.2} m    AGL {:.2} m    {:.5}°  {:.5}°    L{} · {} tiles · {} pending    pitch {:.1}°    ×{}    {:.1} ms",
+            let clock = if f.clock == Clock::default() {
+                String::new()
+            } else {
+                format!(
+                    "{}  {:?}  {:?}  {}× {}",
+                    clock::utc(f.clock.seconds),
+                    f.clock.frame,
+                    f.clock.lighting,
+                    f.clock.rate,
+                    if f.clock.paused || f.replay_held() {
+                        "PAUSED"
+                    } else {
+                        ""
+                    }
+                )
+            };
+            window.set_title(&format!("Apsinaut   ·   {kind}   {clock}   {imagery}   {state}  {:.1}s   EV {:+.2}  {:.0}° {}    h {:.2} m    AGL {:.2} m    {:.5}°  {:.5}°    L{} · {} tiles · {} pending    pitch {:.1}°    ×{}    {:.1} ms",
                 f.time,f.pose.photo.ev,f.pose.photo.hfov,if f.pose.photo.clear {"clear"}else {""},p.h,p.h-f.ground,p.lat.to_degrees(),p.lon.to_degrees(),surface.level,surface.visible.len(),surface.pending(),f.pose.pitch.to_degrees(),f.speed,dt*1000.));
             self.title_time = now;
         }
@@ -511,7 +579,7 @@ impl ApplicationHandler for Viewer {
 pub fn run(
     catalog: Catalog,
     body: BodyDefinition,
-    start: Start,
+    Launch { start, clock }: Launch,
     record: Option<String>,
     once: bool,
     grid: bool,
@@ -533,7 +601,16 @@ pub fn run(
             app
         }
     };
-    if !app.world().resource::<Flight>().playing {
+    if let Some(c) = clock {
+        // Establish the requested view at this epoch before attaching
+        // the space camera. The first view must match in both frames.
+        app.world_mut().resource_mut::<Flight>().clock = Clock {
+            frame: Frame::Body,
+            ..c
+        };
+        app.update();
+        app.world_mut().resource_mut::<Flight>().clock.frame = c.frame;
+    } else if !app.world().resource::<Flight>().playing {
         app.update();
     }
     let mut record = record
@@ -541,7 +618,7 @@ pub fn run(
         .transpose()?;
     if let Some(out) = &mut record {
         writeln!(out, "{HEADER}")?;
-        write_sample(out, 0., app.world().resource::<Flight>().pose, body)?;
+        app.world().resource::<Flight>().write(out, 0.)?;
     }
     crate::startup::mark("terrain_ready");
     let mut viewer = Viewer {
@@ -553,6 +630,7 @@ pub fn run(
         keys: HashSet::new(),
         pointer: Pointer::default(),
         entry: None,
+        entering_date: false,
         mode: Mode {
             grid,
             ..Default::default()

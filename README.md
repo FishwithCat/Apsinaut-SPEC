@@ -8,11 +8,35 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## M2.3 · 行星时间、自转与昼夜
+
+[完整应用](dist/Apsinaut-M2.3-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.3-arm64.zip) · [两种视角、测试与限制](docs/M2.3.md) · [地表固连录像](runs/m23/after/day.mp4) · [空间固定录像](runs/m23/after/spin.mp4)
+
+默认路线仍为固定日照。以下两段都从 2026 年 3 月 20 日 18:00 UTC 的夏威夷上空出发，12 秒看完一天。先用 `day` 看晨昏线移过同一地点，再用 `spin` 看大陆转过视野。第三条启动命令可自由控制时间和相机。解压后可将命令里的可执行文件换为 `./Apsinaut.app/Contents/MacOS/apsinaut`。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --tour day --once
+target/release/apsinaut --offline --tour spin --once
+target/release/apsinaut --offline --globe --date 2026-03-20T18:00:00Z --time-scale 3600 --space
+```
+
+| 操作 | 按键或参数 |
+|---|---|
+| 输入日期，恢复日期日照 | **O**，输入 `YYYY-MM-DDTHH:MM:SSZ` 后回车，接受 1800–2199 年 UTC |
+| 暂停或恢复模拟时钟 | 反引号键。启动加 `--paused` 可固定日期 |
+| 倍率减半或加倍 | 英文分号或单引号，范围 1–86400 倍 |
+| 地表固连与空间固定互切 | 反斜杠键。锁定和着陆回到地表固连，切到空间固定解除锁定 |
+| 改用手动日照 | **F** 或方括号 |
+| 暂停、继续或定位轨迹 | 空格控制播放，Page Up 前进 5 秒，Page Down 后退 5 秒，**R** 重播 |
+
+时间参数只用于自由导航和内置往返路线。只给倍率、`--space` 或 `--paused` 时从 2000-01-01T12:00:00Z 开始，`--space` 默认全盘。回放与演示自带时间设置，手动调整时钟或参考系会接管。Tab 切换天体时重置时钟。默认天气固定，夜间城市灯光留给 M2.5。
+
 ## MVP2 开发版 · 穿云与山脊
 
 [实施计划](PLAN-MVP2.md) · [M2.0 固定轨迹和珠峰剖面](docs/M2.0.md) · [M2.1 稳定性、启动与性能](docs/M2.1.md) · [M2.2 地形实测](docs/M2.2.md) · [珠峰滑动对照与剖面](docs/m22/index.html)
 
-[M2.2 完整应用](dist/Apsinaut-M2.2-arm64.zip)包含夏威夷和喜马拉雅。解压后在应用所在目录运行 `./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once`，或按 **J** 输入 `27.988,86.925`。独立的[基础版](dist/Apsinaut-Base-M2.2-arm64.zip)、[喜马拉雅包](dist/Apsinaut-Himalaya-M2.2.zip)和[夏威夷包](dist/Apsinaut-Hawaii-M2.2.zip)可按[说明](docs/M2.2.md)组合。归档在本机，其他工作区用 `python3 scripts/package.py` 构建。应用采用本机 ad hoc 签名，未公证。
+[M2.2 完整应用](dist/Apsinaut-M2.2-arm64.zip)包含夏威夷和喜马拉雅。解压后在应用所在目录运行 `./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once`，或按 **J** 输入 `27.988,86.925`。独立的[基础版](dist/Apsinaut-Base-M2.2-arm64.zip)、[喜马拉雅包](dist/Apsinaut-Himalaya-M2.2.zip)和[夏威夷包](dist/Apsinaut-Hawaii-M2.2.zip)可按[说明](docs/M2.2.md)组合。归档在本机，其他工作区用 `python3 scripts/package.py` 构建当前版本。应用采用本机 ad hoc 签名，未公证。
 
 喜马拉雅包覆盖珠峰及周边约 46 × 50 km，采用 Copernicus GLO-30 地表模型。冰川和雪盖是程序化推断。加 `--no-detail` 同时停用两处增强。默认 `--terrain-lod hysteresis`，可用 `adaptive` 和 `morph` 比较换级。用 `--review bench --segments mountain` 单测 20 秒山地往返，保留旧版 `all` 的时长。
 
@@ -132,7 +156,7 @@ target/release/apsinaut --record runs/my-flight.csv
 target/release/apsinaut --replay runs/my-flight.csv --once
 ```
 
-录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，极区在同一局部基底中插值航向，晴空开关在样本时刻切换。源码版在每行末尾写入天体 ID 和数据版本。回放自动选择天体，并在样本处直接切换。自定义天体需提供相同的 `--bodies` 配置。旧九列和十二列轨迹默认指向地球，九列轨迹使用默认摄影设置。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
+录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，极区在同一局部基底中插值航向，晴空开关在样本时刻切换。M2.3 在天体 ID 和数据版本之后追加回放版本、模拟秒、倍率、暂停位、参考系、日照模式、随机种子与跳转编号。旧 9、12、14 列轨迹保留固定地固日照。回放自动选择天体，并在样本处直接切换。自定义天体需提供相同的 `--bodies` 配置。旧九列和十二列轨迹默认指向地球，九列轨迹使用默认摄影设置。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
 
 `--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。全球影像目录 `imagery.idx` 和 `imagery.aps4` 与 `earth.aps4` 同目录，缺页时保留父页或底图。M1.5 安装版将可选文件放在 `assets/packs/hawaii/`，开发版兼容原来的平铺目录。`--no-detail` 关闭夏威夷增强，其他区域的高清影像保留。`--no-imagery` 关闭所有高清影像，保留精细地形和地面材质。两项可叠加。I 和 M 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
 
