@@ -329,7 +329,7 @@ impl Renderer {
             .request_device(&DeviceDescriptor {
                 required_features: features | Features::SHADER_PRIMITIVE_INDEX,
                 required_limits: Limits {
-                    max_sampled_textures_per_shader_stage: 19,
+                    max_sampled_textures_per_shader_stage: 21,
                     ..Default::default()
                 },
                 ..Default::default()

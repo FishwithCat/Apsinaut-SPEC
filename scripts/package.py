@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-NAME = "Apsinaut-M2.4-arm64"
+NAME = "Apsinaut-M2.5-arm64"
 
 
 def run(*args):
@@ -88,6 +88,15 @@ def assemble(folder):
         imagery="manifests/region.json", textures="manifests/materials.json",
         sha256={str(p.relative_to(pack)):sha(p) for p in sorted(pack.rglob("*")) if p.is_file()}
     ),indent=2)+"\n")
+    orbit = assets/"packs/orbit"
+    shutil.copytree(ROOT/"assets/packs/orbit", orbit)
+    layer = json.loads((orbit/"pack.json").read_text())
+    if layer["version"] != aps4["config"]["version"] or layer["body"] != "earth":
+        raise ValueError("incompatible orbital pack")
+    for name in ("orbit.idx", "orbit.aps4", "night.aps4"):
+        if sha(orbit/name) != layer["sha256"][name]:
+            raise ValueError(name)
+    shutil.copyfile(ROOT/"docs/m25/coast.csv", folder/"coast.csv")
     mountain = assets/"packs/himalaya"
     shutil.copytree(ROOT/"assets/packs/himalaya", mountain)
     meta = json.loads((mountain/"pack.json").read_text())
@@ -102,7 +111,7 @@ def assemble(folder):
     run("lipo", "-verify_arch", "arm64", binary)
     info = dict(CFBundleIdentifier="app.apsinaut.viewer", CFBundleName="Apsinaut",
                 CFBundlePackageType="APPL", CFBundleExecutable="apsinaut",
-                CFBundleVersion="24", CFBundleShortVersionString="2.4.0",
+                CFBundleVersion="25", CFBundleShortVersionString="2.5.0",
                 NSHighResolutionCapable=True)
     (contents/"Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -112,7 +121,7 @@ def assemble(folder):
     notices(folder)
     manifests = folder/"manifests"
     manifests.mkdir()
-    for name in ["manifest", "tiles", "aps4", "materials", "weather", "cumulus", "region", "imagery", "water", "landcover", "base_surface", "grain"]:
+    for name in ["manifest", "tiles", "aps4", "materials", "weather", "fronts", "cumulus", "region", "imagery", "water", "landcover", "base_surface", "grain"]:
         path = ROOT / "assets" / (name+".json")
         for asset, digest in json.loads(path.read_text())["outputs"].items():
             if asset == "terrain.bin":  # retired M0.2 mesh
@@ -129,8 +138,10 @@ def assemble(folder):
     if sha(imagery) != region["outputs"]["hawaii.aps"]:
         raise ValueError("hawaii.aps")
     (folder/"DATA.txt").write_text("\n".join([
-        "Apsinaut M2.4 · WGS84",
+        "Apsinaut M2.5 · WGS84",
         "NASA Earth Observatory Blue Marble Next Generation, July 2004",
+        layer["attribution"], layer["license"],
+        "Optional Japan colour and light pages plus global 2016 night lights. See packs/orbit/pack.json.",
         "NOAA NCEI ETOPO 2022, NOAA NGS GEOID12B, NGA EGM2008",
         "USGS 3DEP HI_Volcano_2019_D19, Copernicus GLO-30",
         tiles["attribution"], tiles["coordinates"], aps4["processing"],
@@ -176,14 +187,14 @@ if __name__ == "__main__":
         archive(folder, NAME, signed=True)
         app = folder/"Apsinaut.app"
         packs = app/"Contents/Resources/assets/packs"
-        for region in ["hawaii","himalaya"]:
+        for region in ["hawaii","himalaya","orbit"]:
             staging = Path(temp)/region/"packs"
             staging.mkdir(parents=True)
             (packs/region).rename(staging/region)
-            archive(staging, f"Apsinaut-{region.title()}-M2.4")
+            archive(staging, f"Apsinaut-{region.title()}-M2.5")
         # Keep the empty pack directory to distinguish an installed base
-        # from a cache-only mirror. Sign the base after removing both packs.
+        # from a cache-only mirror. Sign the base after removing all packs.
         run("codesign", "--force", "--sign", "-", app)
         checksums(folder)
-        base = folder.rename(Path(temp)/"Apsinaut-Base-M2.4-arm64")
+        base = folder.rename(Path(temp)/"Apsinaut-Base-M2.5-arm64")
         archive(base, base.name, signed=True)

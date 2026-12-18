@@ -30,12 +30,12 @@ mod viewer;
 mod water;
 
 const USAGE: &str =
-    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
+    "apsinaut [--body earth|dry-test|ID] [--bodies FILE] [--offline] [--sphere] [--no-detail] [--no-imagery] [--no-orbit] [--no-lights] [--legacy-weather] [--grid] [--globe | --goto LAT,LON] [--record FILE] [--replay FILE] [--once]
 [--date YYYY-MM-DDTHH:MM:SSZ] [--time-scale 1..86400] [--paused] [--space]
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
-apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|views|bench|movie|errors|errors16|ablate|reference
-[--terrain-lod adaptive|hysteresis|morph] [--segments all|dawn|up,down,mountain,...] [--timeline]
+apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|orbit|views|bench|movie|errors|errors16|ablate|reference
+[--terrain-lod adaptive|hysteresis|morph] [--segments all|dawn|up,down,mountain,coast,...] [--timeline]
 [--air-mode default|single|march|refresh]
 [--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
@@ -165,6 +165,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--verify-switches" => switches = true,
             "--verify" => verify_mode = true,
             "--verify-stream" => streaming = true,
+            "--no-orbit" => options.orbit = false,
+            "--no-lights" => options.lights = false,
+            "--legacy-weather" => options.legacy_weather = true,
             "--no-detail" => detail = false,
             "--no-imagery" => imagery = false,
             "--sphere" => sphere = true,
@@ -242,6 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // mirror or cache-only layout is still supported for streaming.
     let pack = options.region_dir();
     options.regional = detail;
+    options.orbit &= detail;
     if options.assets.join("packs").is_dir()
         && !pack.join("detail.aps4").is_file()
         && options.remote.is_none()

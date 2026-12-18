@@ -18,7 +18,7 @@ const DAWN: [(&str, usize); 7] = [
     ("disc", 4),
 ];
 
-const SEGMENTS: [(&str, usize); 12] = [
+const SEGMENTS: [(&str, usize); 13] = [
     ("A1", 8),
     ("A2", 8),
     ("up", 10),
@@ -31,6 +31,7 @@ const SEGMENTS: [(&str, usize); 12] = [
     ("turn", 3),
     ("return", 4),
     ("mountain", 20),
+    ("coast", 12),
 ];
 
 fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
@@ -63,11 +64,98 @@ fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
             };
             p
         }
+        "coast" => {
+            let mut p = japan();
+            let progress = smooth(t / 12.);
+            p.site.lon += (0.18 * smooth(t / 3.) + 4.9 * progress * progress).to_radians();
+            p.site.lat += (0.24 * (smooth(t / 5.) - smooth((t - 6.) / 3.))).to_radians();
+            p.site.h = 12000. + 388000. * smooth((t - 1.) / 10.);
+            p.pitch = (-90. + 38. * progress).to_radians();
+            p.yaw = 90_f64.to_radians();
+            p
+        }
         "O1" => preset(EARTH, 4),
         "scan" => scan.sample(t),
         "mountain" => crate::diagnostics::mountain(t),
         _ => crate::diagnostics::dawn(segment, t),
     }
+}
+
+fn japan() -> Pose {
+    let mut p = Pose::new(400000., -90.);
+    p.site.lat = 35.3606_f64.to_radians();
+    p.site.lon = 138.7274_f64.to_radians();
+    let [east, north, up] = p.site.enu();
+    p.sun = (up + east * 0.72 - north * 0.35).normalize();
+    p
+}
+
+fn orbit(renderer: &Renderer, terrain: &mut Surface) -> Result<(), Box<dyn std::error::Error>> {
+    let mut csv = BufWriter::new(File::create("runs/orbit.csv")?);
+    writeln!(
+        csv,
+        "view,ready,wanted,failed,stable,source,metal_bytes,peak_upload,frames"
+    )?;
+    let mut views = Vec::new();
+    for km in [100, 200, 400, 800, 1000, 36000] {
+        for (name, pitch) in [("nadir", -90_f64), ("slant", -51.)] {
+            if km == 36000 && name == "slant" {
+                continue;
+            }
+            let mut p = japan();
+            p.site.h = f64::from(km) * 1000.;
+            p.pitch = pitch.to_radians();
+            p.yaw = 90_f64.to_radians();
+            views.push((format!("{name}-{km}"), p));
+        }
+    }
+    for (name, lat, lon) in [
+        ("dateline", 0_f64, 180_f64),
+        ("north", 90., 0.),
+        ("south", -90., 0.),
+        ("corner", 35.26439, 45.),
+        ("edge", 35.5, 143.533333),
+    ] {
+        let mut p = japan();
+        p.site.lat = lat.to_radians();
+        p.site.lon = lon.to_radians();
+        p.sun = p.site.enu()[2];
+        views.push((name.into(), p));
+    }
+    for (view, mut p) in views {
+        terrain.settle(p);
+        let start = Instant::now();
+        let mut peak = 0;
+        let mut frames = 0;
+        loop {
+            renderer.draw(p, Mode::default(), terrain);
+            renderer.finish_ms();
+            let status = renderer.imagery().unwrap();
+            peak = peak.max(status.uploaded);
+            frames += 1;
+            if status.stable || start.elapsed().as_secs_f64() > 5. {
+                writeln!(
+                    csv,
+                    "{view},{},{},{},{},{},{},{peak},{frames}",
+                    status.ready,
+                    status.wanted,
+                    status.failed,
+                    status.stable,
+                    status.label,
+                    renderer.metal_bytes()
+                )?;
+                break;
+            }
+        }
+        screenshot(renderer, &view)?;
+        let day = renderer.pixels();
+        renderer.draw(p, Mode::default(), terrain);
+        assert!(day == renderer.pixels(), "stationary image changed: {view}");
+        p.sun = -p.sun;
+        renderer.draw(p, Mode::default(), terrain);
+        screenshot(renderer, &format!("{view}-night"))?;
+    }
+    Ok(())
 }
 
 fn mode(probe: Probe) -> Mode {
@@ -164,7 +252,8 @@ pub fn run(
                 .iter()
                 .copied()
                 .filter(|(s, _)| {
-                    (list == "all" && *s != "mountain") || list.split(',').any(|v| v == *s)
+                    (list == "all" && !matches!(*s, "mountain" | "coast"))
+                        || list.split(',').any(|v| v == *s)
                 })
                 .chain(
                     DAWN.into_iter()
@@ -193,6 +282,7 @@ pub fn run(
             | "everest-movie"
             | "ground"
             | "ground-movie"
+            | "orbit"
             | "atlas"
             | "bench"
             | "movie"
@@ -211,6 +301,9 @@ pub fn run(
     }
     if name.starts_with("ground") {
         return ground(&renderer, &mut terrain, name == "ground-movie");
+    }
+    if name == "orbit" {
+        return orbit(&renderer, &mut terrain);
     }
     if name == "atlas" {
         return atlas(&renderer, &mut terrain);

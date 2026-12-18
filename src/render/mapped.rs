@@ -105,6 +105,22 @@ impl Scene {
                 }
             })
         });
+        let night_task = (options.orbit
+            && options.lights
+            && options.imagery
+            && body.layer == crate::bodies::EARTH.layer)
+            .then(|| {
+                let path = options.assets.join("packs/orbit/night.aps4");
+                std::thread::spawn(
+                    move || match crate::earth::night(&path, body.layer.version) {
+                        Ok(data) => Some(data),
+                        Err(e) => {
+                            eprintln!("{}: {e}, no night lights", path.display());
+                            None
+                        }
+                    },
+                )
+            });
         let world = if !options.legacy
             && let Ok(maps) =
                 crate::aps4::world(&options.assets.join("world.aps4"), body.layer.version)
@@ -139,6 +155,7 @@ impl Scene {
             mipmap_filter: FilterMode::Linear,
             ..Default::default()
         });
+        let fronts = map(crate::earth::FRONTS, TextureFormat::R8Unorm, 12);
         let weather = map(crate::earth::WEATHER, TextureFormat::Rg8Unorm, 11);
         let coverage = map(crate::earth::COVERAGE, TextureFormat::R8Unorm, 12);
         let volume = device
@@ -213,7 +230,11 @@ impl Scene {
         let method = options
             .cloud_mode
             .for_pass(renderer.reference_samples.is_some());
-        let settings = method.shader(renderer.reference_samples);
+        let settings = format!(
+            "{}const LEGACY_WEATHER:bool={};\n",
+            method.shader(renderer.reference_samples),
+            options.legacy_weather
+        );
         let clouds = Pass::new(
             device,
             &[
@@ -232,6 +253,7 @@ impl Scene {
                 BindingResource::TextureView(&mesh.depth),
                 BindingResource::TextureView(&coverage),
                 BindingResource::TextureView(&volume),
+                BindingResource::TextureView(&fronts),
             ],
         );
         crate::startup::mark("cloud_pipeline");
@@ -256,11 +278,51 @@ impl Scene {
         let history =
             (method == CloudMode::History).then(|| cloud::History::new(renderer, &layer, &sampler));
         let aerial = aerial::Aerial::new(renderer, body, &sun, &sampler);
+        let night = night_task
+            .and_then(|task| task.join().ok().flatten())
+            .map(|data| renderer.texture_map(8192, 4096, TextureFormat::R8Unorm, 13, &data));
+        let mut bindings = vec![
+            uniform.as_entire_binding(),
+            BindingResource::Sampler(&sampler),
+            BindingResource::TextureView(&world),
+            BindingResource::TextureView(&island),
+            BindingResource::TextureView(&sun),
+            BindingResource::TextureView(&mesh.normals),
+            BindingResource::TextureView(&mesh.depth),
+            BindingResource::TextureView(&mesh.contacts),
+            BindingResource::TextureView(&mesh.cliffs),
+            BindingResource::Sampler(&compare),
+            BindingResource::TextureView(&basalt),
+            BindingResource::TextureView(&coast),
+            BindingResource::Sampler(&repeat),
+            BindingResource::TextureView(&slopes),
+            BindingResource::TextureView(&waves),
+            BindingResource::TextureView(&weather),
+            BindingResource::TextureView(history.as_ref().map_or(&layer, |h| &h.output)),
+            BindingResource::TextureView(&coverage),
+            BindingResource::TextureView(&patch),
+            BindingResource::TextureView(&aspect),
+            BindingResource::Sampler(&oblique),
+            BindingResource::TextureView(&atlas),
+            pages.table.as_entire_binding(),
+            mask.as_entire_binding(),
+            landcover.as_entire_binding(),
+            BindingResource::TextureView(&grain),
+            BindingResource::TextureView(&aerial.table),
+            BindingResource::TextureView(&fronts),
+        ];
+        let emission = if let Some(texture) = &night {
+            bindings.push(BindingResource::TextureView(texture));
+            include_str!("night.wgsl")
+        } else {
+            "fn emission(uv:vec2f,footprint:vec2f,day:f32,local:vec2f)->vec3f{return vec3f(0.);}"
+        };
         let scene = Pass::new(
             device,
             &[
                 shader,
                 &settings,
+                emission,
                 include_str!("../weather.wgsl"),
                 include_str!("pages.wgsl"),
                 include_str!("../ground.wgsl"),
@@ -269,35 +331,7 @@ impl Scene {
             ]
             .concat(),
             FORMAT,
-            &[
-                uniform.as_entire_binding(),
-                BindingResource::Sampler(&sampler),
-                BindingResource::TextureView(&world),
-                BindingResource::TextureView(&island),
-                BindingResource::TextureView(&sun),
-                BindingResource::TextureView(&mesh.normals),
-                BindingResource::TextureView(&mesh.depth),
-                BindingResource::TextureView(&mesh.contacts),
-                BindingResource::TextureView(&mesh.cliffs),
-                BindingResource::Sampler(&compare),
-                BindingResource::TextureView(&basalt),
-                BindingResource::TextureView(&coast),
-                BindingResource::Sampler(&repeat),
-                BindingResource::TextureView(&slopes),
-                BindingResource::TextureView(&waves),
-                BindingResource::TextureView(&weather),
-                BindingResource::TextureView(history.as_ref().map_or(&layer, |h| &h.output)),
-                BindingResource::TextureView(&coverage),
-                BindingResource::TextureView(&patch),
-                BindingResource::TextureView(&aspect),
-                BindingResource::Sampler(&oblique),
-                BindingResource::TextureView(&atlas),
-                pages.table.as_entire_binding(),
-                mask.as_entire_binding(),
-                landcover.as_entire_binding(),
-                BindingResource::TextureView(&grain),
-                BindingResource::TextureView(&aerial.table),
-            ],
+            &bindings,
         );
 
         crate::startup::mark("scene_pipeline");

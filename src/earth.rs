@@ -20,6 +20,7 @@ pub const WORLD: &[u8] = asset!("world.png");
 pub const GRAIN: &[u8] = asset!("grain.png");
 pub const WAVES: &[u8] = asset!("waves.png");
 pub const WEATHER: &[u8] = asset!("weather.png");
+pub const FRONTS: &[u8] = asset!("fronts.png");
 pub const COVERAGE: &[u8] = asset!("coverage.png");
 pub const BILLOWS: &[u8] = asset!("billows.r8");
 
@@ -38,6 +39,9 @@ pub struct Options {
     pub legacy: bool,
     pub regional: bool,
     pub imagery: bool,
+    pub orbit: bool,
+    pub lights: bool,
+    pub legacy_weather: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -56,6 +60,9 @@ impl Default for Options {
             legacy: false,
             regional: true,
             imagery: true,
+            orbit: true,
+            lights: true,
+            legacy_weather: false,
         }
     }
 }
@@ -171,4 +178,39 @@ pub fn undulation(p: crate::geo::Site) -> f64 {
         at(x as usize) * (1. - x.fract()) + at(x as usize + 1) * x.fract()
     };
     row(y as usize) * (1. - y.fract()) + row((y as usize + 1).min(360)) * y.fract()
+}
+
+pub fn night(path: &std::path::Path, version: u32) -> std::io::Result<Vec<u8>> {
+    use crate::aps4;
+    let (file, crc) = aps4::file(path, b"NITE", version)?;
+    let len = file
+        .metadata()?
+        .len()
+        .checked_sub(16)
+        .ok_or_else(aps4::invalid)?;
+    if !(1..=16 << 20).contains(&len) {
+        return Err(aps4::invalid());
+    }
+    let data = aps4::checked(&file, 16, len as usize, crc)?;
+    let size = (0..13).map(|l| (8192 >> l) * (4096 >> l)).sum();
+    aps4::decompress(&data, size)
+}
+
+#[cfg(all(test, feature = "earth-data"))]
+#[test]
+fn night_rejects_mismatched_layers_and_damaged_payloads() {
+    use std::fs;
+    let version = crate::bodies::EARTH.layer.version;
+    let dir = options().assets.join("packs/orbit");
+    assert!(night(&dir.join("orbit.aps4"), version).is_err());
+    let source = dir.join("night.aps4");
+    assert!(night(&source, version + 1).is_err());
+    let data = night(&source, version).unwrap();
+    assert!(data.contains(&0) && data.contains(&250));
+    let path = std::env::temp_dir().join(format!("night-{}.aps4", std::process::id()));
+    let mut bytes = fs::read(source).unwrap();
+    bytes[19] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(night(&path, version).is_err());
+    fs::remove_file(path).unwrap();
 }

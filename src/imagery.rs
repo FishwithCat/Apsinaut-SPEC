@@ -24,6 +24,7 @@ const RECORD: usize = 32 + PAGES * 16;
 
 #[derive(Clone, Copy)]
 pub struct Area {
+    pub orbital: bool,
     pub west: f64,
     pub north: f64,
     pub span: f64,
@@ -54,6 +55,7 @@ struct Entry {
 }
 
 struct Pack {
+    orbital: bool,
     file: Option<File>,
     entries: Vec<Entry>,
     cache: Arc<Cache>,
@@ -62,9 +64,15 @@ struct Pack {
     check: u32,
 }
 impl Pack {
-    fn open(version: u32) -> io::Result<(Vec<Area>, Self)> {
+    fn open(version: u32, orbital: bool) -> io::Result<(Vec<Area>, Self)> {
         let opt = earth::options();
-        let (index, check) = aps4::file(&opt.assets.join("imagery.idx"), b"IMDX", version)?;
+        let (stem, kind, layer) = if orbital {
+            ("packs/orbit/orbit", b"OMDX", b"BMNG")
+        } else {
+            ("imagery", b"IMDX", b"ORTH")
+        };
+        let path = opt.assets.join(stem);
+        let (index, check) = aps4::file(&path.with_extension("idx"), kind, version)?;
         let len = index
             .metadata()?
             .len()
@@ -80,6 +88,7 @@ impl Pack {
         for row in directory.as_chunks::<RECORD>().0 {
             let real = |i: usize| f64::from_le_bytes(row[i..i + 8].try_into().unwrap());
             let area = Area {
+                orbital,
                 west: real(0),
                 north: real(8),
                 span: real(16),
@@ -87,7 +96,7 @@ impl Pack {
             };
             if !(-181.0..=180.).contains(&area.west)
                 || !(-90.0..=90.).contains(&area.north)
-                || !(0.0001..=1.).contains(&area.span)
+                || !(0.0001..=if orbital { 16. } else { 1. }).contains(&area.span)
                 || area.north - area.span < -90.
                 || !(0.1..=1000.).contains(&area.metres)
             {
@@ -109,13 +118,14 @@ impl Pack {
                 offset += len as u64;
             }
         }
-        let file = aps4::file(&opt.assets.join("imagery.aps4"), b"ORTH", version)
+        let file = aps4::file(&path.with_extension("aps4"), layer, version)
             .ok()
             .filter(|(_, crc)| *crc == check)
             .map(|(f, _)| f);
         Ok((
             areas,
             Self {
+                orbital,
                 file,
                 entries,
                 version,
@@ -126,8 +136,7 @@ impl Pack {
         ))
     }
 
-    fn read(&self, job: &Job) -> io::Result<Page> {
-        let id = job.id;
+    fn read(&self, job: &Job, id: usize) -> io::Result<Page> {
         let e = &self.entries[id];
         let decode = |bytes: &[u8]| aps4::decompress(bytes, PAGE_BYTES);
         if let Some(f) = &self.file
@@ -138,6 +147,10 @@ impl Pack {
                 pin: None,
                 source: "installed",
             });
+        }
+        // Optional orbital data never falls through to the ortho mirror or cache.
+        if self.orbital {
+            return Err(io::ErrorKind::NotFound.into());
         }
         let name = format!(
             "aps4-earth-ortho-{}-{:08x}-{id}-{:08x}.block",
@@ -204,13 +217,33 @@ pub struct Provider {
 
 impl Provider {
     pub fn open(version: u32) -> io::Result<Self> {
-        let (areas, pack) = Pack::open(version)?;
-        let pack = Arc::new(pack);
+        let mut areas = Vec::new();
+        let mut packs = Vec::new();
+        for orbital in [true, false] {
+            if orbital && !earth::options().orbit {
+                continue;
+            }
+            match Pack::open(version, orbital) {
+                Ok((rows, pack)) => {
+                    packs.push((areas.len() * PAGES, pack));
+                    areas.extend(rows);
+                }
+                Err(e) if orbital && e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => eprintln!(
+                    "{} directory: {e}",
+                    if orbital { "orbit" } else { "imagery" }
+                ),
+            }
+        }
+        if packs.is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let packs = Arc::new(packs);
         let (jobs, rx) = mpsc::sync_channel::<Job>(12);
         let rx = Arc::new(Mutex::new(rx));
         let (tx, replies) = mpsc::sync_channel(12);
         for _ in 0..2 {
-            let (rx, tx, source) = (rx.clone(), tx.clone(), pack.clone());
+            let (rx, tx, source) = (rx.clone(), tx.clone(), packs.clone());
             std::thread::Builder::new()
                 .name("imagery".into())
                 .spawn(move || {
@@ -221,7 +254,12 @@ impl Provider {
                         if job.active().is_err() {
                             continue;
                         }
-                        let result = source.read(&job);
+                        let (offset, pack) = source
+                            .iter()
+                            .rev()
+                            .find(|(offset, _)| *offset <= job.id)
+                            .unwrap();
+                        let result = pack.read(&job, job.id - offset);
                         if job.active().is_ok() && tx.send((job, result)).is_err() {
                             break;
                         }
@@ -241,49 +279,54 @@ mod tests {
     use super::*;
     #[test]
     fn installed_pages_have_identical_borders_at_every_mip() {
-        let (areas, pack) = Pack::open(crate::bodies::EARTH.layer.version).unwrap();
-        assert!(areas.len() >= 2);
-        let read = |id| {
-            pack.read(&Job {
-                id,
-                generation: 1,
-                cancel: Arc::default(),
-            })
-            .unwrap()
-            .pixels
-        };
-        for area in 0..areas.len() {
-            let first = area * PAGES;
-            let pages: Vec<_> = (first..first + PAGES).map(read).collect();
-            for (level, offset) in [0, 1, 5, 21].into_iter().enumerate() {
-                let n = 1 << level;
-                for j in 0..n {
-                    for i in 0..n {
-                        let k = offset + j * n + i;
-                        let mut start = 0;
-                        for w in WIDTHS {
-                            let w = w as usize;
-                            let overlap = w / 9;
-                            let row = w * 4;
-                            if i + 1 < n {
-                                for y in 0..w {
-                                    let x = start + y * row;
+        for orbital in [false, true] {
+            let (areas, pack) = Pack::open(crate::bodies::EARTH.layer.version, orbital).unwrap();
+            assert!(!areas.is_empty());
+            let read = |id| {
+                pack.read(
+                    &Job {
+                        id,
+                        generation: 1,
+                        cancel: Arc::default(),
+                    },
+                    id,
+                )
+                .unwrap()
+                .pixels
+            };
+            for area in 0..areas.len() {
+                let first = area * PAGES;
+                let pages: Vec<_> = (first..first + PAGES).map(read).collect();
+                for (level, offset) in [0, 1, 5, 21].into_iter().enumerate() {
+                    let n = 1 << level;
+                    for j in 0..n {
+                        for i in 0..n {
+                            let k = offset + j * n + i;
+                            let mut start = 0;
+                            for w in WIDTHS {
+                                let w = w as usize;
+                                let overlap = w / 9;
+                                let row = w * 4;
+                                if i + 1 < n {
+                                    for y in 0..w {
+                                        let x = start + y * row;
+                                        assert_eq!(
+                                            pages[k][x + row - overlap * 4..x + row],
+                                            pages[k + 1][x..x + overlap * 4]
+                                        );
+                                    }
+                                }
+                                if j + 1 < n {
+                                    let end = start + w * row;
                                     assert_eq!(
-                                        pages[k][x + row - overlap * 4..x + row],
-                                        pages[k + 1][x..x + overlap * 4]
+                                        pages[k][end - overlap * row..end],
+                                        pages[k + n][start..start + overlap * row]
                                     );
                                 }
+                                start += w * row;
                             }
-                            if j + 1 < n {
-                                let end = start + w * row;
-                                assert_eq!(
-                                    pages[k][end - overlap * row..end],
-                                    pages[k + n][start..start + overlap * row]
-                                );
-                            }
-                            start += w * row;
+                            assert_eq!(start, PAGE_BYTES);
                         }
-                        assert_eq!(start, PAGE_BYTES);
                     }
                 }
             }

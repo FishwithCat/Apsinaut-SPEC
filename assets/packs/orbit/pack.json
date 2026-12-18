@@ -1,0 +1,54 @@
+{
+  "id": "orbit",
+  "body": "earth",
+  "version": 2026121801,
+  "built": "2026-12-18",
+  "sources": [
+    {
+      "name": "D1.jpg",
+      "url": "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base/july/world.200407.3x21600x21600.D1.jpg",
+      "bytes": 55629400,
+      "sha256": "d2358197c6cbc479051141a8455ee456425c6479e94498888338813daecade68"
+    },
+    {
+      "name": "D1_gray.jpg",
+      "url": "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/144000/144897/BlackMarble_2016_D1_gray.jpg",
+      "bytes": 7798581,
+      "sha256": "46f7261c8f70f6efea9505b86605ff3e0dee514a00f95f96339da04c2bb58662"
+    },
+    {
+      "name": "night.jpg",
+      "url": "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/144000/144897/BlackMarble_2016_3km_gray.jpg",
+      "bytes": 3064569,
+      "sha256": "3fbc8aae3529dc1ebfcf3aa9361bd3dfc11d19950a6af6d8ed2df61bd8b0134d"
+    }
+  ],
+  "crs": "Geographic longitude/latitude degrees, pixel areas, no vertical datum",
+  "attribution": "NASA Earth Observatory. Reto St\u00f6ckli (Blue Marble Next Generation), NASA Earth Observatory / Joshua Stevens, Suomi NPP VIIRS (Black Marble).",
+  "license": "NASA Earth Observatory reuse with credit. https://science.gsfc.nasa.gov/sci/projects/297/",
+  "day": {
+    "bounds_wsen": [
+      135.0,
+      31.46666666666667,
+      143.53333333333333,
+      40.0
+    ],
+    "source": "July 2004 BMNG unshaded D1, 240 px/degree (~464 m N-S)",
+    "processing": "2048 square sRGB crop, alpha stores co-registered 2016 Black Marble D1 intensity minus 5 codes, four levels, 256 px + 16 px aprons, three mips. No missing pixels. Invalid pages fall back to parent then world."
+  },
+  "night": {
+    "bounds_wsen": [
+      -180,
+      -90,
+      180,
+      90
+    ],
+    "source": "Black Marble 2016 grayscale, 3 km composite",
+    "processing": "Area average to 8192 x 4096 (~4.9 km N-S), subtract 5 codes, clamp, R8 box mips. Within the day bounds use D1 (240 px/degree) with this map as parent. Zero or missing night layer means no emission. Display intensities, not calibrated radiance."
+  },
+  "sha256": {
+    "orbit.idx": "54eca1ef50b506b8e6657985d088645fe4744820a2ef765cab75abc17e0b3fbf",
+    "orbit.aps4": "a1aac0b906445026dee3fb93ce27e57395bc66fb3219c7088f64f1724e54b250",
+    "night.aps4": "f12e840bb15b6de86641ade650bbe1e48fb2b1e9d0dddd4ac4e9b351cde398ca"
+  }
+}

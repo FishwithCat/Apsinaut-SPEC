@@ -1,0 +1,17 @@
+view,ready,wanted,failed,stable,source,metal_bytes,peak_upload,frames,day_lights_mae,base_day_mae,lights_mae
+nadir-100,28,28,0,true,S2 2021 · 40 m · installed,711065600,1741824,33,0.0,3.84707,11.23023
+slant-100,39,39,0,true,BMNG 2004 · 464 m · installed,711065600,1741824,17,0.0,2.55913,31.60795
+nadir-200,43,43,0,true,S2 2021 · 80 m · installed,711065600,1741824,11,0.0,3.23399,14.73714
+slant-200,43,43,0,true,BMNG 2004 · 464 m · installed,711065600,1741824,9,0.0,1.74857,14.96735
+nadir-400,63,63,0,true,S2 2021 · 80 m · installed,711065600,1741824,17,0.0,3.03088,10.84446
+slant-400,50,50,0,true,BMNG 2004 · 464 m · installed,711065600,870912,9,0.0,0.48046,1.2624
+nadir-800,85,85,0,true,BMNG 2004 · 464 m · installed,711065600,1741824,11,0.0,1.54516,4.93831
+slant-800,37,37,0,true,BMNG 2004 · 1855 m · installed,711065600,0,1,0.0,4e-05,0.0
+nadir-1000,85,85,0,true,BMNG 2004 · 464 m · installed,711065600,0,1,0.0,0.99468,3.53134
+slant-1000,29,29,0,true,BMNG 2004 · 1855 m · installed,711065600,0,1,0.0,0.0,0.0
+nadir-36000,0,0,0,true,BMNG · 15 km,711065600,0,1,0.00251,0.00258,0.03407
+dateline,0,0,0,true,BMNG · 15 km,711065600,0,1,0.0,0.0,0.0
+north,0,0,0,true,BMNG · 15 km,711065600,0,1,0.0,0.0,0.0
+south,0,0,0,true,BMNG · 15 km,711065600,0,1,0.0,0.0,0.0
+corner,0,0,0,true,BMNG · 15 km,711065600,0,1,0.0,0.0,7.83435
+edge,37,37,0,true,BMNG 2004 · 464 m · installed,711065600,0,1,0.0,0.0,0.0

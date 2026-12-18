@@ -8,6 +8,21 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## M2.5 · 轨道影像、云系、海洋与夜景
+
+[完整应用](dist/Apsinaut-M2.5-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.5-arm64.zip) · [独立 Orbit 包](dist/Apsinaut-Orbit-M2.5.zip) · [32 秒轨道录像](runs/m25/final/route.mp4) · [昼夜对照与测试报告](docs/M2.5.md)
+
+从富士山上空 12 km 飞向关东平原，经东京湾升至太平洋上空 400 km。解压后在应用目录运行 `./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay coast.csv --once`。开发版在项目根目录运行以下命令。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --replay docs/m25/coast.csv --once
+target/release/apsinaut --offline --review orbit
+target/release/apsinaut --offline --review bench --segments coast
+```
+
+Orbit 包给日本部分地区增加约 464 m 的日间影像和夜光，全球夜光约 4.9 km。白天地表仍以 2700 × 1350 全球底图为后备。按 **I** 切换增强影像与灯光，**C** 对照晴空。可用 `--no-lights` 单独关闭夜光，`--no-orbit` 停用整个 Orbit 包，`--legacy-weather` 对照 M2.4 云场。这些选项需在回放时另行指定。离屏上穿、下穿仍超出帧时间预算，正常速度交互评审待完成。
+
 ## M2.4 · 大气与光照
 
 [完整应用](dist/Apsinaut-M2.4-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.4-arm64.zip) · [七机位日出录像](runs/m24/final/dawn.mp4) · [原图、性能和限制](docs/M2.4.md)
@@ -53,7 +68,7 @@ target/release/apsinaut --offline --globe --date 2026-03-20T18:00:00Z --time-sca
 
 [M2.2 完整应用](dist/Apsinaut-M2.2-arm64.zip)包含夏威夷和喜马拉雅。解压后在应用所在目录运行 `./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once`，或按 **J** 输入 `27.988,86.925`。独立的[基础版](dist/Apsinaut-Base-M2.2-arm64.zip)、[喜马拉雅包](dist/Apsinaut-Himalaya-M2.2.zip)和[夏威夷包](dist/Apsinaut-Hawaii-M2.2.zip)可按[说明](docs/M2.2.md)组合。归档在本机，其他工作区用 `python3 scripts/package.py` 构建当前版本。应用采用本机 ad hoc 签名，未公证。
 
-喜马拉雅包覆盖珠峰及周边约 46 × 50 km，采用 Copernicus GLO-30 地表模型。冰川和雪盖是程序化推断。加 `--no-detail` 同时停用两处增强。默认 `--terrain-lod hysteresis`，可用 `adaptive` 和 `morph` 比较换级。用 `--review bench --segments mountain` 单测 20 秒山地往返，保留旧版 `all` 的时长。
+喜马拉雅包覆盖珠峰及周边约 46 × 50 km，采用 Copernicus GLO-30 地表模型。冰川和雪盖是程序化推断。加 `--no-detail` 同时停用地形增强和 Orbit 包。默认 `--terrain-lod hysteresis`，可用 `adaptive` 和 `morph` 比较换级。用 `--review bench --segments mountain` 单测 20 秒山地往返，保留旧版 `all` 的时长。
 
 从源码构建，使用本地资产即可复现。默认使用 [`stable` 穿云采样](docs/M2.1-flicker.md)。用 `--cloud-mode balanced` 复现修复前的画面，`--cloud-mode baseline` 复现 M2.0，`--cloud-mode history` 试验重投影。另有三个独立实验，`--cloud-mode density` 增加近景密度细节，`shadow` 加深云体自阴影，`scatter` 近似二次散射。回放时按空格暂停，按 **K** 在终端读取相机和指针位置，按 **N** 查看云采样诊断，历史模式下按 **Y** 查看拒绝原因。再按同一诊断键恢复。按 **M** 查看地形网格。
 
@@ -173,7 +188,7 @@ target/release/apsinaut --replay runs/my-flight.csv --once
 
 录制文件必须是新文件。轨迹记录秒数、经纬度、椭球高、航向、俯仰、地固太阳向量、曝光、视场角和晴空开关。角度沿短弧插值，极区在同一局部基底中插值航向，晴空开关在样本时刻切换。M2.3 在天体 ID 和数据版本之后追加回放版本、模拟秒、倍率、暂停位、参考系、日照模式、随机种子与跳转编号。旧 9、12、14 列轨迹保留固定地固日照。回放自动选择天体，并在样本处直接切换。自定义天体需提供相同的 `--bodies` 配置。旧九列和十二列轨迹默认指向地球，九列轨迹使用默认摄影设置。P 覆盖 `runs/capture.png` 和单机位 `runs/capture.csv`，可用 `--replay runs/capture.csv` 复现。Finder 从根目录启动时输出在 `~/Library/Application Support/Apsinaut/runs/`。
 
-`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。全球影像目录 `imagery.idx` 和 `imagery.aps4` 与 `earth.aps4` 同目录，缺页时保留父页或底图。M1.5 安装版将可选文件放在 `assets/packs/hawaii/`，开发版兼容原来的平铺目录。`--no-detail` 关闭夏威夷增强，其他区域的高清影像保留。`--no-imagery` 关闭所有高清影像，保留精细地形和地面材质。两项可叠加。I 和 M 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
+`--sphere` 使用理想球，关闭真实地形和云层。`--grid` 开启经纬网。新版录制会标明解析球，复现时还需匹配经纬网和精细包。应用从包内 `Contents/Resources/assets/` 读取 APS4，开发版先查可执行文件同目录的 `assets/`，再查构建时项目目录。`--assets DIR` 可指定独立目录。根目录损坏或缺失时自动回退到内嵌 APS3，也可用 `--aps3` 强制切回旧地形、`detail.tiles` 和旧底图。全球影像目录 `imagery.idx` 和 `imagery.aps4` 与 `earth.aps4` 同目录，缺页时保留父页或底图。M1.5 安装版将可选文件放在 `assets/packs/hawaii/`，开发版兼容原来的平铺目录。`--no-detail` 停用夏威夷、喜马拉雅及 Orbit 包，保留富士山与文昌的 Sentinel-2 影像。`--no-imagery` 关闭所有高清影像，保留精细地形和地面材质。两项可叠加。I 和 M 的状态不写入轨迹，回放时需保持一致。旧轨迹低于当地地面时会自动抬升。
 
 ## 验证与打包
 

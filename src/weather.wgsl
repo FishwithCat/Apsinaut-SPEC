@@ -19,7 +19,7 @@ fn local_cover(p:vec3f, footprint:f32)->f32 {
 
 // Project the footprint in km onto each octave. Incommensurate periods and
 // rotations avoid repeating the same 256 km tile in orbital views.
-fn cover(p: vec3f, footprint: f32) -> f32 {
+fn legacy_cover(p: vec3f, footprint: f32) -> f32 {
     let xy = p.xy+vec2f(0.14,0.055)*p.z;
     let lod = log2(max(footprint,0.01));
     let extent = max(abs(xy.x),abs(xy.y));
@@ -45,6 +45,37 @@ fn cover(p: vec3f, footprint: f32) -> f32 {
         let bands = textureSampleLevel(weather,wrap,(p.zx+.32*p.xy)/4500.-.07*warp,lod-2.).g;
         let global = .83*fronts+.46*bands-.129;
         field = mix(field,global,smoothstep(3.,22.,footprint));
+    }
+    return field;
+}
+
+// Use one spherical field at every range. In the weather frame +Z is
+// the anchor normal. Add its geocentric offset, including oblateness.
+fn cover(p:vec3f, footprint:f32)->f32 {
+    if LEGACY_WEATHER {return legacy_cover(p,footprint);}
+    let range2=dot(p,p);
+    if range2<=245.*245. {return local_cover(p,footprint);}
+    let sin_lat=f.summit.z;
+    let e2=1.-1./f.right_qz.w;
+    let k=sqrt(1.-e2*sin_lat*sin_lat);
+    let origin=vec3f(0.,-e2*sin_lat*sqrt(max(0.,1.-sin_lat*sin_lat))/k,k)*(f.sun.w*.001);
+    let n=normalize(p+origin);
+    let uv=vec2f(atan2(n.y,n.x),-2.*asin(clamp(n.z,-1.,1.)))*.15915494+.5;
+    let lod=log2(max(.01,footprint));
+    let polar=max(.0625,length(n.xy));
+    let chart_lod=clamp(lod-3.28-log2(polar),0.,10.);
+    let v=clamp(uv.y,.00025*exp2(chart_lod),1.-.00025*exp2(chart_lod));
+    let system=textureSampleLevel(fronts_map,wrap,vec2f(uv.x,v),chart_lod).r;
+    // Select locally non-degenerate tangent projections. Blend before
+    // crossing their boundaries, even when the observer is on the limb.
+    let w=n*n*n*n;
+    let banks=textureSampleLevel(weather,wrap,p.yz/249.,lod+2.04).rg*w.x
+        +textureSampleLevel(weather,wrap,p.zx/217.,lod+2.24).rg*w.y
+        +textureSampleLevel(weather,wrap,p.xy/291.,lod+1.82).rg*w.z;
+    let detail=banks/dot(w,vec3f(1.))-.5;
+    var field=system+dot(detail,vec2f(.49,.47));
+    if range2<470.*470. {
+        field=mix(local_cover(p,footprint),field,smoothstep(245.,470.,sqrt(range2)));
     }
     return field;
 }

@@ -1,3 +1,4 @@
+@group(0) @binding(27) var fronts_map: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 @group(0) @binding(2) var world: texture_2d<f32>;
 @group(0) @binding(3) var islands: texture_2d<f32>;
@@ -126,10 +127,17 @@ fn basalt(p: vec3f, dist: f32, h: f32, face: vec3f, stone: f32) -> Lava {
 // when the ray footprint is small. The wide lobe survives at orbital scale.
 fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f, shelf: f32) -> vec3f {
     let facing = clamp(dot(n,-ray),0.,1.);
-    let fresnel = 0.021+0.979*pow(1.-facing,5.);
-    let slick = noise(n*495.)*0.46 + noise(n*2490.)*0.34 + noise(n*9700.)*0.2;
+    let footprint = dist*f.offset.w/(800.*max(0.08,facing));
+    // Periodic scalar noise in three body-fixed planes. Filter unresolved
+    // roughness rather than evaluating multiple hash octaves per pixel.
+    let w=n*n;
+    let lod=log2(max(1.,footprint/74.));
+    let slick=dot(w,vec3f(
+        textureSampleLevel(grain_map,wrap,n.yz*79.,lod).a,
+        textureSampleLevel(grain_map,wrap,n.zx*91.,lod).a,
+        textureSampleLevel(grain_map,wrap,n.xy*84.,lod).a));
     var wave = n;
-    let footprint = dist/(1386.*max(0.08,facing));
+
     if footprint<55. {
         let p = f.wave_origin.xyz+ray*dist;
         let uv = vec2f(p.x-p.z,p.y+0.5*p.z);
@@ -138,16 +146,22 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         let slope = (a.xy-0.5)*0.29+(b.yx-0.5)*0.19;
         wave = normalize(n+vec3f(slope,slope.y*0.5-slope.x)*(1.-smoothstep(12.,55.,footprint)));
     }
-    let half_vec = normalize(f.sun.xyz-ray);
+    let half_vec = normalize(f.sun.xyz-ray+1e-7*n);
+    let fresnel = 0.021+0.979*pow(1.-clamp(dot(wave,-ray),0.,1.),5.);
     let nh = clamp(dot(half_vec,wave),0.,1.);
-    let east = normalize(vec3f(-n.y,n.x,0.)+vec3f(1e-6,0.,0.));
-    let wind = normalize(east+.38*cross(n,east));
-    let across = dot(half_vec,cross(wave,wind));
-    let sigma = .006+slick*.021;
-    let reflection = exp((nh*nh-1.-.56*across*across)/sigma)/sigma;
-    let glint = reflection*.25+.85*pow(nh,29.);
+    // Anisotropic Gaussian wave slopes with unresolved roughness.
+    // Tangent wind loses direction smoothly at its two poles.
+    let wind=cross(vec3f(.12,-.25,1.),n);
+    let crosswind=dot(half_vec,cross(n,wind))*inverseSqrt(.005+dot(wind,wind));
+    let variance=.006+.026*slick*slick+.006*smoothstep(20.,450.,footprint);
+    let cos2=max(.01,nh*nh);
+    let slopes=(1.-cos2+.65*crosswind*crosswind)/cos2;
+    let distribution=exp(-slopes/variance)/(variance*cos2*cos2);
+    let masking=1./max(.18,facing+sqrt(variance));
+    let glint=distribution*.38*masking+.55*pow(nh,18.);
     let sky = mix(vec3f(0.52,0.93,1.45),vec3f(1.4,1.65,1.85),pow(1.-facing,3.));
-    let body = mix(vec3f(.001,.014,.042)*(.32+1.15*slick),vec3f(0.006,0.12,0.135),shelf);
+    let deep=vec3f(.001,.014,.042)*(.32+1.15*slick);
+    let body=mix(deep,vec3f(.008,.15,.135),shelf*vec3f(.7,1.,.65));
     return body*(ambient+solar*max(0.,day))*(1.-fresnel)
         + fresnel*(sky*ambient*(.73+.43*slick) + solar*glint*smoothstep(0.,0.12,day));
 }
@@ -227,7 +241,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         let solar = sun_filter(h*0.001,day)*cloud_shadow(f.offset.xyz+ray*(t*f.sun.w),h*0.001,day,t*f.sun.w);
         let ambient = skylight(h*.001,day);
         let uv = deg/vec2f(360.,-180.)+0.5;
-        let footprint = vec2f(min(width.x,abs(360.-width.x)),width.y)*7.5;
+        let footprint = (abs(dx)+abs(dy))*7.5;
         let world_lod = clamp(log2(max(1.,max(footprint.x,footprint.y))),0.,f32(textureNumLevels(world)-1u));
         var map = textureSampleLevel(world,linear_sampler,uv,world_lod);
         let seam = min(uv.x,1.-uv.x)*f32(textureDimensions(world).x)*exp2(-world_lod);
@@ -235,6 +249,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             let other = textureSampleLevel(world,linear_sampler,vec2f(1.-uv.x,uv.y),world_lod);
             map = mix(other,map,0.5+seam);
         }
+        let shallow=smoothstep(.035,.75,map.a);
         let local = (deg-vec2f(-158.,22.))/vec2f(6.,-5.);
         let regional=textureDimensions(islands).x>1u;
         if regional && all(local>vec2f(0.)) && all(local<vec2f(1.)) {
@@ -257,10 +272,18 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         }
         // BMNG alpha and radiometric confidence never select water.
         let kind = cover_code(deg);
+        // Fractional coastal colour is only an optical proxy on known
+        // ocean. Preserve the stronger island distance signal at the shore.
+        if kind==1u {
+            shelf=max(shelf,.32*shallow*(1.-smoothstep(1500.,9000.,dist*f.offset.w/800.)));
+        }
         map.a = select(1.,0.,kind==1u || kind==3u || kind==4u);
         var albedo = map.rgb*1.55;
+        var night=vec2f(0.);
         if f.mesh_eye.w==0. && map.a>0. && directory[0]>0u {
-            albedo = imagery(albedo,deg,dx,dy);
+            let image=imagery(albedo,deg,dx,dy);
+            albedo=image.albedo;
+            night=image.night;
         }
         let edge = min(ortho_uv,1.-ortho_uv);
         let feather = smoothstep(.0,.085,min(edge.x,edge.y));
@@ -331,6 +354,9 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
         let light = max(0.,dot(surface,sun))*shade;
         let land = albedo*ambient*ao*(.65+.35*max(0.,dot(surface,n))) + (2.45*albedo+specular)*solar*light*sqrt(ao);
         source = land;
+        if kind==2u && f.mesh_eye.w==0. && day<.025 {
+            source+=emission(uv,footprint,day,night);
+        }
         if map.a<1. {
             source = mix(water(n,ray,dist,day,ambient,solar,shelf),land,map.a);
         }

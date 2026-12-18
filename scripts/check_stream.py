@@ -178,7 +178,7 @@ def imagery(binary, out, server):
             folder = out/name
             folder.mkdir()
             before, payload = server.started, server.payload
-            args = [binary, "--review", "atlas", "--stream-stats", "--assets", ASSETS if local else tmp,
+            args = [binary, "--review", "atlas", "--no-orbit", "--stream-stats", "--assets", ASSETS if local else tmp,
                     "--cache", store, *flags]
             with (folder/"log.txt").open("w") as log:
                 subprocess.run(args,cwd=folder,stdout=log,stderr=log,check=True,timeout=150)

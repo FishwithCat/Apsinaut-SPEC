@@ -1,4 +1,4 @@
-Apsinaut   /   M2.4
+Apsinaut   /   M2.5
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -50,6 +50,7 @@ P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Fin
 标题栏 h 为椭球高，AGL 为相对当前地形的离地高度。海面近似取 h=0。
 
 在终端进入解压目录后可运行
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay coast.csv --once
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --globe
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --goto 35.3606,138.7274
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --tour day --once
@@ -59,11 +60,14 @@ P 保存并覆盖 runs/capture.png 和可回放机位 runs/capture.csv。若 Fin
   ./Apsinaut.app/Contents/MacOS/apsinaut --record runs/my-flight.csv
   ./Apsinaut.app/Contents/MacOS/apsinaut --replay runs/my-flight.csv --once
 
---no-imagery 关闭高清影像，保留地形和材质。--no-detail 停用两处地形增强包，
+coast.csv 从富士山上空飞越关东平原和东京湾，升至太平洋上空 400 km。
+Orbit 包含日本部分区域约 464 m 的日间影像和夜光，以及约 4.9 km 的全球夜光。
+--no-lights 关闭夜光，--no-orbit 停用 Orbit 包。--legacy-weather 复现旧云场。
+--no-imagery 关闭高清影像和夜光，保留地形和材质。--no-detail 停用三个增强包，
 保留富士山和文昌影像。请勿手动修改已签名的应用。各独立包解压后，
 可将 packs 放到与 earth.aps4 同级的外部资源目录，用 --assets 选择。
 用 --replay 指定 packs/hawaii/routes/rim-walk.csv 可重放西缘步行。
-完整版带夏威夷和喜马拉雅增强包，Base 版只带全球地形。输入 27.988,86.925
+完整版带夏威夷、喜马拉雅和 Orbit 增强包，Base 版只带全球地形。输入 27.988,86.925
 可到达珠峰。雪盖、冰川材质为程序化推断。固定路线从应用所在目录运行
   ./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay everest.csv --once
 默认使用本地包。--offline 禁止网络访问，仍可读取已校验的缓存。缺包自动回退。

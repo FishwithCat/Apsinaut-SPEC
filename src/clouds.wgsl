@@ -1,3 +1,4 @@
+@group(0) @binding(6) var fronts_map: texture_2d<f32>;
 @group(0) @binding(1) var weather: texture_2d<f32>;
 @group(0) @binding(2) var wrap: sampler;
 @group(0) @binding(3) var depth: texture_depth_2d;
