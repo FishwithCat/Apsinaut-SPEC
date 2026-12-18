@@ -78,5 +78,5 @@ fn regolith(up: vec3f, h: f32, normal: vec3f, p: vec3f) -> vec3f {
         let albedo = select(regolith(up,h,n,p),vec3f(0.32),analytic);
         source = albedo*select(1.,0.32+data.a,stone)*(ambient+1.75*direct*sun_filter(max(0.,h*0.001),day))+grid(deg,width,day);
     }
-    return expose(f.weather.y*air(ray,qr,a,b,t,hit,source,vec4f(0.)),pixel);
+    return expose(air(ray,qr,a,b,t,hit,source,vec4f(0.)),pixel);
 }

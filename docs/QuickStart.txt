@@ -1,4 +1,4 @@
-Apsinaut   /   M2.3
+Apsinaut   /   M2.4
 Apple Silicon · Metal · 1600 × 1000
 
 解压后打开 Apsinaut.app。保留整个应用包即可离线运行，无需另装 Rust。
@@ -7,6 +7,12 @@ Apple Silicon · Metal · 1600 × 1000
 前 15 秒在基拉韦厄火山口西缘步移。约 23–28 秒穿越云层，55 秒升至
 400 km，转向地平线，75 秒开始下降，115 秒回到原地。演示全程固定太阳。
 按空格暂停或继续，R 从头播放，Esc 退出。转头、移动或选机位即手动接管。
+
+珠峰日出
+在解压目录运行下列命令。两段都用固定曝光和相同的太阳轨迹，分别观察山脊的长阴影和峰顶上方的空气透视。
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay valley.csv --once
+  ./Apsinaut.app/Contents/MacOS/apsinaut --offline --replay peak.csv --once
+每段约 4 秒。按空格暂停，用方括号手动调整太阳，按 0 恢复默认摄影设置。
 
 昼夜与自转
 按 9 到全盘，再按 O 输入 2026-03-20T18:00:00Z 并回车。按反引号启动或暂停时钟。

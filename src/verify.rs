@@ -578,8 +578,13 @@ fn continuity(renderer: &Renderer, terrain: &mut Surface) {
         renderer.draw(pose, Mode::default(), surface);
         renderer.pixels()
     };
-    for (t, h) in [(23., 2000.), (26., 3000.), (28., 4000.)] {
-        let mut p = demo(t);
+    let top = EARTH.environment.atmosphere.unwrap().top * 1000.;
+    for (mut p, h) in [
+        (demo(23.), 2000.),
+        (demo(26.), 3000.),
+        (demo(28.), 4000.),
+        (crate::diagnostics::dawn("100km", 1.5), top),
+    ] {
         // Crossing the scaled ellipsoidal shell is not exactly a geodetic
         // height change. Solve for the shell radius at this latitude.
         let axes = DVec3::new(WGS84.a, WGS84.a, WGS84.b);
@@ -624,12 +629,29 @@ fn continuity(renderer: &Renderer, terrain: &mut Surface) {
     }
     let mut p = preset(EARTH, 2);
     terrain.settle(p);
+    let start = renderer.air_stats().1.unwrap();
     let mut last = 0;
     for ev in [-1., 0., 1.] {
         p.photo.ev = ev;
         let sum = draw(p, terrain).into_iter().map(u64::from).sum::<u64>();
         assert!(sum > last);
         last = sum;
+    }
+    if crate::earth::options().air_mode == crate::atmosphere::Mode::Default
+        && crate::earth::options().cloud_mode.balanced()
+    {
+        let cached = renderer.air_stats().1.unwrap();
+        assert_eq!(cached, start + 1, "EV changed the daylight table");
+        let original = draw(p, terrain);
+        let mut moved = p;
+        moved.sun = (p.sun + p.site.enu()[0] * 0.06).normalize();
+        assert_ne!(
+            crc32fast::hash(&draw(moved, terrain)),
+            crc32fast::hash(&original)
+        );
+        assert_eq!(draw(p, terrain), original);
+        assert_eq!(renderer.air_stats().1.unwrap(), cached + 2);
+        println!("Daylight table: 1 update across 3 EVs, 2 updates for sun change and return");
     }
 }
 
@@ -703,6 +725,10 @@ fn verify_body(
         );
         assert!(mae < 0.005, "unexpected cloud contribution");
         assert!(!renderer.clouds_allocated());
+        assert_eq!(
+            renderer.air_stats(),
+            (body.environment.atmosphere.is_some(), None)
+        );
         let pos = p.site.ecef(body.shape);
         let start = first.get_or_insert(pos);
         if t == 32. {
@@ -822,6 +848,9 @@ pub fn switches(detail: Option<&std::path::Path>) -> Result<(), Box<dyn std::err
         assert_eq!(body, s.body);
         assert!(s.pending() > 0 && s.cached() == 0);
         renderer.draw(f.pose, Mode::default(), s);
+        let (sun, transport) = renderer.air_stats();
+        assert_eq!(sun, body.environment.atmosphere.is_some());
+        assert_eq!(transport.is_some(), body == EARTH);
         let checksum = crc32fast::hash(&renderer.pixels());
         let bytes = renderer.metal_bytes();
         let (crc, allocation) = *expected[i % 2].get_or_insert((checksum, bytes));

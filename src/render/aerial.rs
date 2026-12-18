@@ -1,8 +1,10 @@
 //! Daylight optical transport in ellipsoid-scaled path coordinates. One
-//! table per mapped scene, rebuilt from this frame's uniforms before use.
+//! table per mapped scene. Only uniforms used by transport.wgsl invalidate it.
 use super::*;
 
 pub(super) struct Aerial {
+    pub updates: u64,
+    last: Option<([f32; 4], [f32; 4], bool)>,
     integrate: Pass,
     targets: [TextureView; 3],
     pub table: TextureView,
@@ -44,7 +46,7 @@ impl Aerial {
             device,
             &[
                 include_str!("../frame.wgsl"),
-                &air.shader(),
+                &air.shader(crate::earth::options().air_mode),
                 include_str!("../transport.wgsl"),
             ]
             .concat(),
@@ -60,13 +62,27 @@ impl Aerial {
             ],
         );
         Self {
+            updates: 0,
+            last: None,
             integrate,
             targets,
             table: texture.create_view(&Default::default()),
         }
     }
 
-    pub fn draw(&self, encoder: &mut CommandEncoder) {
+    pub fn draw(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        eye: [f32; 4],
+        sun: [f32; 4],
+        direct: bool,
+    ) {
+        let key = (eye, sun, direct);
+        if self.last == Some(key) && crate::earth::options().air_mode != atmosphere::Mode::Refresh {
+            return;
+        }
+        self.last = Some(key);
+        self.updates += 1;
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             color_attachments: &self.targets.each_ref().map(color),
             ..Default::default()

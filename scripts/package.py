@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-NAME = "Apsinaut-M2.3-arm64"
+NAME = "Apsinaut-M2.4-arm64"
 
 
 def run(*args):
@@ -97,10 +97,12 @@ def assemble(folder):
         if sha(mountain/name) != expected:
             raise ValueError(name)
     shutil.copyfile(ROOT/"docs/m20/everest.csv", folder/"everest.csv")
+    for view in ("valley.csv", "peak.csv"):
+        shutil.copyfile(ROOT/"docs/m24"/view, folder/view)
     run("lipo", "-verify_arch", "arm64", binary)
     info = dict(CFBundleIdentifier="app.apsinaut.viewer", CFBundleName="Apsinaut",
                 CFBundlePackageType="APPL", CFBundleExecutable="apsinaut",
-                CFBundleVersion="23", CFBundleShortVersionString="2.3.0",
+                CFBundleVersion="24", CFBundleShortVersionString="2.4.0",
                 NSHighResolutionCapable=True)
     (contents/"Info.plist").write_bytes(plistlib.dumps(info))
     run("codesign", "--force", "--sign", "-", app)
@@ -127,7 +129,7 @@ def assemble(folder):
     if sha(imagery) != region["outputs"]["hawaii.aps"]:
         raise ValueError("hawaii.aps")
     (folder/"DATA.txt").write_text("\n".join([
-        "Apsinaut M2.3 · WGS84",
+        "Apsinaut M2.4 · WGS84",
         "NASA Earth Observatory Blue Marble Next Generation, July 2004",
         "NOAA NCEI ETOPO 2022, NOAA NGS GEOID12B, NGA EGM2008",
         "USGS 3DEP HI_Volcano_2019_D19, Copernicus GLO-30",
@@ -178,9 +180,10 @@ if __name__ == "__main__":
             staging = Path(temp)/region/"packs"
             staging.mkdir(parents=True)
             (packs/region).rename(staging/region)
-            archive(staging, f"Apsinaut-{region.title()}-M2.3")
+            archive(staging, f"Apsinaut-{region.title()}-M2.4")
         # Keep the empty pack directory to distinguish an installed base
         # from a cache-only mirror. Sign the base after removing both packs.
         run("codesign", "--force", "--sign", "-", app)
         checksums(folder)
-        archive(folder, "Apsinaut-Base-M2.3-arm64", signed=True)
+        base = folder.rename(Path(temp)/"Apsinaut-Base-M2.4-arm64")
+        archive(base, base.name, signed=True)

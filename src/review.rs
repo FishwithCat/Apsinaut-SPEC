@@ -8,6 +8,16 @@ use std::{
 };
 
 const DYNAMIC: [(&str, usize); 2] = [("day", 12), ("spin", 12)];
+const DAWN: [(&str, usize); 7] = [
+    ("valley", 4),
+    ("peak", 4),
+    ("10km", 4),
+    ("30km", 4),
+    ("100km", 4),
+    ("400km", 4),
+    ("disc", 4),
+];
+
 const SEGMENTS: [(&str, usize); 12] = [
     ("A1", 8),
     ("A2", 8),
@@ -56,7 +66,7 @@ fn pose_at(segment: &str, t: f64, scan: &Track) -> Pose {
         "O1" => preset(EARTH, 4),
         "scan" => scan.sample(t),
         "mountain" => crate::diagnostics::mountain(t),
-        _ => unreachable!(),
+        _ => crate::diagnostics::dawn(segment, t),
     }
 }
 
@@ -157,6 +167,10 @@ pub fn run(
                     (list == "all" && *s != "mountain") || list.split(',').any(|v| v == *s)
                 })
                 .chain(
+                    DAWN.into_iter()
+                        .filter(|(s, _)| list == "dawn" || list.split(',').any(|v| v == *s)),
+                )
+                .chain(
                     DYNAMIC
                         .into_iter()
                         .filter(|(s, _)| list.split(',').any(|v| v == *s)),
@@ -166,7 +180,7 @@ pub fn run(
     );
     if let Some(list) = selection
         && (!matches!(name, "errors" | "errors16" | "bench" | "movie")
-            || (list != "all" && list.split(',').count() != selected.len()))
+            || (!matches!(list, "all" | "dawn") && list.split(',').count() != selected.len()))
     {
         return Err("invalid --segments".into());
     }

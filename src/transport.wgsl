@@ -30,6 +30,7 @@ struct Transport {
     var tau=vec3f(0.);
     var r=vec3f(0.);
     var m=vec3f(0.);
+    var multi=vec3f(0.);
     let cosine=dot(normalize(f.g_c.xyz),f.sun.xyz);
     var left=0.;
     var trans=vec3f(1.);
@@ -45,12 +46,13 @@ struct Transport {
         let mie=MIE*exp(-h/1.2);
         let extinction=max(rayleigh+mie+OZONE*max(0.,1.-abs(h-25.)/15.),vec3f(1e-8));
         let attenuation=exp(-extinction*ds);
-        let diffuse=vec3f(.035,.06,.105)*exp(-h/16.);
-        let weight=trans*(sun_filter(h,cosine)+diffuse)*((1.-attenuation)/extinction);
+        let integral=trans*((1.-attenuation)/extinction);
+        let weight=integral*sun_filter(h,cosine);
+        multi+=integral*indirect(h,cosine)*(rayleigh+.9*mie);
         r+=weight*rayleigh;
         m+=weight*mie;
         tau+=extinction*ds;
         trans*=attenuation;
     }
-    return Transport(vec4f(tau,1.),vec4f(r,1.),vec4f(m,1.));
+    return Transport(vec4f(tau,multi.r),vec4f(r,multi.g),vec4f(m,multi.b));
 }

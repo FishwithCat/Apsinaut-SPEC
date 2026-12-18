@@ -23,9 +23,21 @@ fn visibility(p: vec3f, normal: vec3f) -> f32 {
     if f.summit.w==0. {return 1.;}
     let far = light_clip(p+normal*(1.3*f.mountain.y/2200.),true);
     let uv = far.xy*vec2f(0.5,-0.5)+0.5;
-    let wide = textureSampleCompareLevel(cliffs,shadow_sampler,uv,far.z+0.4/8192.);
+    let z = far.z+.4/8192.;
     let weight = 1.-smoothstep(0.85,0.99,max(max(abs(far.x),abs(far.y)),abs(2.*far.z-1.)));
-    var shade = mix(1.,wide,weight);
+    var filtered = 1.;
+    if f.mountain.y>2200. && weight>0. {
+        // A wider footprint softens long, low-angle cast shadows without
+        // washing out the independent contact cascade.
+        let d = vec2f(.75)/vec2f(textureDimensions(cliffs));
+        filtered = .25*(textureSampleCompareLevel(cliffs,shadow_sampler,uv+d,z)
+            +textureSampleCompareLevel(cliffs,shadow_sampler,uv-d,z)
+            +textureSampleCompareLevel(cliffs,shadow_sampler,uv+vec2f(-d.x,d.y),z)
+            +textureSampleCompareLevel(cliffs,shadow_sampler,uv+vec2f(d.x,-d.y),z));
+    } else {
+        filtered = textureSampleCompareLevel(cliffs,shadow_sampler,uv,z);
+    }
+    var shade = mix(1.,filtered,weight);
     if dot(p,p)<225. {
         let small = light_clip(p+normal*0.007,false);
         let st = small.xy*vec2f(0.5,-0.5)+0.5;
@@ -54,6 +66,6 @@ fn expose(radiance: vec3f, pixel: vec4f) -> vec4f {
     k = (k^(k>>16u))*0x7feb352du;
     k = (k^(k>>15u))*0x846ca68bu;
     let dither = f32(k)/4294967296.-.5;
-    let mapped = 1.-exp(-radiance);
+    let mapped = 1.-exp(-max(vec3f(0.),radiance)*f.weather.y);
     return vec4f(mapped+select(dither,0.,f.weather.w==6.)*sqrt(mapped)*0.005,1.);
 }

@@ -217,11 +217,15 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
     let du = dx/vec2f(.512,-.512);
     let dv = dy/vec2f(.512,-.512);
     if hit || ground {
-        let q = f.g_c.w+t*(a*t-2.*b);
-        let h = max(0.,q*0.5*f.sun.w);
+        // Avoid cancellation at orbital range and spurious elevation on
+        // analytic water. Near the eye, retain the f64-uploaded residual.
+        var q = f.g_c.w+t*(a*t-2.*b);
+        if !ground {q=0.;}
+        else if f.g_c.w>=.5 {q=dot(normal,normal/vec3f(1.,1.,f.right_qz.w))-1.;}
+        let h = max(0.,q*f.sun.w/(1.+sqrt(max(0.,1.+q))));
         let day = dot(n,sun);
         let solar = sun_filter(h*0.001,day)*cloud_shadow(f.offset.xyz+ray*(t*f.sun.w),h*0.001,day,t*f.sun.w);
-        let ambient = vec3f(0.21,0.29,0.43)*mix(1.,.86,smoothstep(3000.,25000.,t*f.sun.w))*smoothstep(-0.075,0.24,day);
+        let ambient = skylight(h*.001,day);
         let uv = deg/vec2f(360.,-180.)+0.5;
         let footprint = vec2f(min(width.x,abs(360.-width.x)),width.y)*7.5;
         let world_lod = clamp(log2(max(1.,max(footprint.x,footprint.y))),0.,f32(textureNumLevels(world)-1u));
@@ -322,8 +326,10 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
                 albedo = lava.color;
             }
         }
-        let light = max(0.,dot(surface,sun))*shade*smoothstep(0.,0.012,day);
-        let land = albedo*ambient*ao*(1.+0.42*(1.-smoothstep(0.08,0.35,day))) + ((2.35+.18*smoothstep(3500.,18000.,dist))*albedo+specular)*solar*light*sqrt(ao);
+        // Elevated slopes can see the sun below the local horizontal.
+        // sun_filter already accounts for planetary occultation.
+        let light = max(0.,dot(surface,sun))*shade;
+        let land = albedo*ambient*ao*(.65+.35*max(0.,dot(surface,n))) + (2.45*albedo+specular)*solar*light*sqrt(ao);
         source = land;
         if map.a<1. {
             source = mix(water(n,ray,dist,day,ambient,solar,shelf),land,map.a);
@@ -360,7 +366,7 @@ fn water(n: vec3f, ray: vec3f, dist: f32, day: f32, ambient: vec3f, solar: vec3f
             cloud = vec4f(0.);
         }
     }
-    let radiance = mapped_air(ray,qr,a,b,t,hit || ground,source,cloud)*f.weather.y;
+    let radiance = mapped_air(ray,qr,a,b,t,hit || ground,source,cloud);
     let color=expose(radiance,pixel);
     return vec4f(color.rgb,select(color.a,cloud.z,f.weather.w==1. || f.weather.w==2.));
 }

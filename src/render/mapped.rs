@@ -307,6 +307,7 @@ impl Scene {
             pages: Some(pages),
             clouds: Some((clouds, layer)),
             history,
+            sunlight: Some(sun),
             aerial: Some(aerial),
         }
     }

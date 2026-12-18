@@ -91,6 +91,7 @@ dependencies = [
  "bytemuck",
  "crc32fast",
  "flate2",
+ "half",
  "png",
  "pollster",
  "reqwest",

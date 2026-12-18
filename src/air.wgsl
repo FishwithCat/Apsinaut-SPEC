@@ -1,76 +1,89 @@
-// Single scattering. The atmosphere is a family of scaled ellipsoids. Keep
-// the small residual of Q(p)-1 throughout, including for grazing rays.
+// Linear, premultiplied cloud radiance at the opacity centroid. Use the
+// same source and silhouette test for tabulated and marched paths.
+struct CloudLight {
+    t: f32,
+    opacity: f32,
+    light: vec3f,
+}
+
+fn cloud_light(ray:vec3f, qr:vec3f, a:f32, b:f32, exit:f32, cloud:vec4f)->CloudLight {
+    let radius=f.sun.w*.001;
+    if cloud.z<=0. {return CloudLight(exit,0.,vec3f(0.));}
+    let t=cloud_origin(ray,a,b)+cloud.w/(cloud.z*radius);
+    let normal=normalize(f.g_c.xyz+t*qr);
+    let day=dot(normal,f.sun.xyz);
+    let mu=max(0.,dot(ray,f.sun.xyz));
+    let sunlit=sun_filter(CLOUD_MID,day);
+    let ambient=skylight(CLOUD_MID,day)*3.6;
+    // Broad forward scattering and a narrower silver lining. The latter
+    // depends on the amount of unoccluded sunlight in the cloud integral.
+    let direct=2.18+1.7*pow(mu,12.)+3.2*pow(mu,96.);
+    let lit=cloud.x*ambient+cloud.y*sunlit*direct;
+    let amount=smoothstep(-.16,.16,(exit-t)*radius)
+        *(1.-.85*smoothstep(80.,350.,t*radius)*smoothstep(.045,.13,.13-abs(dot(normal,ray))));
+    return CloudLight(t,cloud.z*amount,lit*amount);
+}
+
+fn air_radiance(light:vec3f,b:f32,km:f32)->vec3f {
+    let sky=1.-smoothstep(.035,.79,b);
+    let scale=mix(vec3f(2.55,3.65,5.4),vec3f(6.3,8.5,11.4),sky);
+    return scale*light*mix(.78,1.,smoothstep(10.,120.,km));
+}
+
+// The atmosphere is a family of scaled ellipsoids. Keep the small
+// residual of Q(p)-1 throughout, including for grazing rays.
 fn air(ray: vec3f, qr: vec3f, a: f32, b: f32, end: f32, hit: bool, source: vec3f, cloud: vec4f) -> vec3f {
-    let radius = f.sun.w*0.001;
-    let top = TOP/radius;
-    let disc = discriminant(ray,a,b)+a*top*(2.+top);
-    if disc <= 0. { return source; }
-    let entry = max(0.,(b-sqrt(disc))/a);
-    let far = (b+sqrt(disc))/a;
-    let exit = select(far,min(end,far),hit);
+    let radius=f.sun.w*.001;
+    let path=air_interval(ray,a,b,end,hit);
+    let entry=path.x;
+    let exit=path.y;
     if exit<=entry {return source;}
-    let mu = dot(ray,f.sun.xyz);
-    let phase_r = 0.05968*(1.+mu*mu);
-    let phase_m = 0.0315*pow(max(0.01,1.6084-1.56*mu),-1.5);
-    var light = vec3f(0.);
-    var trans = vec3f(1.);
-    let closest = clamp(b/a,entry,exit);
-    let span = exit-entry;
-    let cloud_t = cloud_origin(ray,a,b)+cloud.w/(max(cloud.z,1e-6)*radius);
-    let cloud_n = normalize(f.g_c.xyz+cloud_t*qr);
-    let day = dot(cloud_n,f.sun.xyz);
-    let sunlit = sun_filter(CLOUD_MID,day);
-    let ambient = vec3f(0.76,1.01,1.38)*smoothstep(-0.065,0.32,day);
-    let lit = cloud.x*ambient+cloud.y*sunlit*(2.18+2.1*pow(max(mu,0.),12.));
-    // Clip the half-resolution integral at full-resolution silhouettes.
-    let amount = smoothstep(-0.16,0.16,(exit-cloud_t)*radius)
-        * (1.-0.85*smoothstep(80.,350.,cloud_t*radius)*smoothstep(0.045,0.13,0.13-abs(dot(cloud_n,ray))));
-    let opacity = cloud.z*amount;
-    var front_tau = vec3f(0.);
-    // Preserve integration density through the twilight terminator.
-    var count = select(12,3,span*radius<2.);
-    // Short sunlit columns have a smooth source term. Keep the original
-    // twilight, limb and long paths intact.
+    let mu=dot(ray,f.sun.xyz);
+    let phase_r=.05968*(1.+mu*mu);
+    let phase_m=.02835*pow(max(.01,1.6084-1.56*mu),-1.5);
+    var light=vec3f(0.);
+    var trans=vec3f(1.);
+    let closest=clamp(b/a,entry,exit);
+    let span=exit-entry;
+    let layer=cloud_light(ray,qr,a,b,exit,cloud);
+    var front_tau=vec3f(0.);
+    var count=select(12,3,span*radius<2.);
     if f.shadow_origin.w>0. && span*radius>=2. {
         let dusk=1.-smoothstep(.15,.35,dot(f.g_c.xyz,f.sun.xyz));
         let range_weight=smoothstep(15.,85.,span*radius);
         let high=smoothstep(.002,.005,f.g_c.w);
         count=3+i32(round(9.*max(max(dusk,high),range_weight)));
     }
-    // Quadratic distribution on either side of closest approach.
-    let first = -sqrt(max(0.,closest-entry));
-    let last = sqrt(max(0.,exit-closest));
-    var left = entry;
+    // Measure from atmospheric entry, including for a distant observer.
+    // Never subtract two orbital distances to obtain a short step.
+    let near=closest-entry;
+    let first=-sqrt(max(0.,near));
+    let last=sqrt(max(0.,exit-closest));
+    let top=TOP/radius;
+    let q0=min(f.g_c.w,top*(2.+top));
+    let slope=a*entry-b;
+    let gradient=f.g_c.xyz+entry*qr;
+    var left=0.;
     for(var i=0; i<count; i++) {
-        let u = mix(first,last,f32(i+1)/f32(count));
-        let right = closest+u*abs(u);
-        let t = (left+right)*0.5;
-        let ds = (right-left)*radius;
-        let before = clamp((cloud_t-left)/max(1e-10,right-left),0.,1.);
-        left = right;
-        var q = f.g_c.w+t*(a*t-2.*b);
-        if f.g_c.w>=.5 {
-            let g = f.g_c.xyz+t*qr;
-            q = dot(g,g/vec3f(1.,1.,f.right_qz.w))-1.;
-        }
-        let h = max(0.,radius*q/(1.+sqrt(1.+q)));
-        let cosine = dot(normalize(f.g_c.xyz+t*qr),f.sun.xyz);
-        let solar = sun_filter(h,cosine);
-        let rayleigh = RAYLEIGH*exp(-h/8.);
-        let mie = MIE*exp(-h/1.2);
-        let extinction = max(rayleigh + mie + OZONE*max(0.,1.-abs(h-25.)/15.),vec3f(1e-8));
-        let attenuation = exp(-extinction*ds);
-        let scattering = rayleigh*phase_r+mie*(0.9*phase_m);
-        let diffuse = vec3f(0.035,0.06,0.105)*smoothstep(-0.08,0.32,cosine)*exp(-h/16.);
-        light += trans*(1.-opacity*(1.-before))*(solar+diffuse)*scattering*((1.-attenuation)/extinction);
-        front_tau += extinction*(ds*before);
-        trans *= attenuation;
+        let u=mix(first,last,f32(i+1)/f32(count));
+        let right=near+u*abs(u);
+        let t=(left+right)*.5;
+        let ds=(right-left)*radius;
+        let before=clamp((layer.t-entry-left)/max(1e-10,right-left),0.,1.);
+        left=right;
+        let q=q0+t*(a*t+2.*slope);
+        let h=max(0.,radius*q/(1.+sqrt(max(0.,1.+q))));
+        let cosine=dot(normalize(gradient+t*qr),f.sun.xyz);
+        let solar=sun_filter(h,cosine);
+        let rayleigh=RAYLEIGH*exp(-h/8.);
+        let mie=MIE*exp(-h/1.2);
+        let extinction=max(rayleigh+mie+OZONE*max(0.,1.-abs(h-25.)/15.),vec3f(1e-8));
+        let attenuation=exp(-extinction*ds);
+        let single=solar*(rayleigh*phase_r+mie*phase_m);
+        let multi=indirect(h,cosine)*(rayleigh+.9*mie);
+        light+=trans*(1.-layer.opacity*(1.-before))*(single+multi)*((1.-attenuation)/extinction);
+        front_tau+=extinction*(ds*before);
+        trans*=attenuation;
     }
-    // Retain the blue limb, reduce veiling radiance on nearby terrain.
-    let sky_weight = 1.-smoothstep(.035,.79,b);
-    let haze = mix(.66,1.,smoothstep(12.,140.,span*radius));
-    let slant = smoothstep(30.,230.,cloud_t*radius)*(1.-smoothstep(.2,.65,b));
-    let cloud_light = lit*amount*exp(-front_tau)*mix(vec3f(1.),vec3f(.68,.83,1.),slant);
-    let inscatter = mix(vec3f(2.55,3.65,5.4),vec3f(6.3,8.5,11.4),sky_weight)*light*haze;
-    return source*trans*(1.-opacity) + cloud_light + inscatter;
+    return source*trans*(1.-layer.opacity)+layer.light*exp(-front_tau)+air_radiance(light,b,span*radius);
 }

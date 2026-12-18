@@ -35,7 +35,8 @@ const USAGE: &str =
 [--assets DIR] [--aps3] [--remote URL] [--cache DIR] [--cache-mib 0..10240] [--stream-stats]
 apsinaut --bench empty|earth|soak
 apsinaut --review everest|everest-movie|ground|ground-movie|pack|atlas|views|bench|movie|errors|errors16|ablate|reference
-[--terrain-lod adaptive|hysteresis|morph] [--segments all|up,down,mountain,...] [--timeline]
+[--terrain-lod adaptive|hysteresis|morph] [--segments all|dawn|up,down,mountain,...] [--timeline]
+[--air-mode default|single|march|refresh]
 [--cloud-mode baseline|planes|clip|filter|linear|dense|adaptive|balanced|stable|history|density|shadow|scatter]
 apsinaut --verify | --verify-switches | --verify-stream
 apsinaut --tour sunset|scan|day|spin [--once]
@@ -107,6 +108,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some("adaptive") => surface::Lod::Adaptive,
                     Some("hysteresis") => surface::Lod::Hysteresis,
                     Some("morph") => surface::Lod::Morph,
+                    _ => return Err(USAGE.into()),
+                };
+            }
+            "--air-mode" => {
+                options.air_mode = match args.next().as_deref() {
+                    Some("default") => atmosphere::Mode::Default,
+                    Some("single") => atmosphere::Mode::Single,
+                    Some("march") => atmosphere::Mode::March,
+                    Some("refresh") => atmosphere::Mode::Refresh,
                     _ => return Err(USAGE.into()),
                 };
             }

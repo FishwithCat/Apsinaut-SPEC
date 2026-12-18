@@ -121,6 +121,35 @@ pub(crate) fn mountain(t: f64) -> Pose {
     }
 }
 
+/// Same solar arc for every observer, measured at the summit. The camera
+/// faces the ridge in the valley and the eastern limb above the peak.
+pub(crate) fn dawn(segment: &str, t: f64) -> Pose {
+    let target = summit();
+    let [east, _, up] = target.enu();
+    let (s, c) = (4. * t - 6.).to_radians().sin_cos();
+    let mut p = mountain(0.);
+    p.sun = east * c + up * s;
+    if segment != "valley" {
+        p.site = target;
+        p.site.h = match segment {
+            "peak" => 9000.,
+            "10km" => 10000.,
+            "30km" => 30000.,
+            "100km" => 100000.,
+            "400km" => 400000.,
+            "disc" => 36e6,
+            _ => unreachable!(),
+        };
+        p.yaw = std::f64::consts::FRAC_PI_2;
+        p.pitch = if segment == "disc" {
+            -std::f64::consts::FRAC_PI_2
+        } else {
+            -(R / (R + p.site.h)).acos()
+        };
+    }
+    p
+}
+
 pub fn everest(
     renderer: &Renderer,
     terrain: &mut Surface,

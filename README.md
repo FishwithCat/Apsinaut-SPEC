@@ -8,6 +8,21 @@
 
 [M1.1 机位、实拍和性能报告](docs/M1.1.md) · [MVP0 对照](docs/M0.5.md) · [快速上手](docs/QuickStart.txt) · [MVP1 计划](PLAN-MVP1.md)
 
+## M2.4 · 大气与光照
+
+[完整应用](dist/Apsinaut-M2.4-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.4-arm64.zip) · [七机位日出录像](runs/m24/final/dawn.mp4) · [原图、性能和限制](docs/M2.4.md)
+
+从珠峰南侧山谷看第一束阳光照亮山脊，再到峰顶上方看远山。两段各约 4 秒，太阳沿相同路径移动，曝光固定为 EV 0。解压后的应用目录也带有 `valley.csv` 和 `peak.csv`。日常飞行仍用固定曝光，可按逗号和句号调节。
+
+```sh
+cargo build --release --locked
+target/release/apsinaut --offline --replay docs/m24/valley.csv --once
+target/release/apsinaut --offline --replay docs/m24/peak.csv --once
+target/release/apsinaut --offline --tour sunset --once
+```
+
+在单独目录用 `--review bench --segments dawn` 测七个高度。诊断时加 `--air-mode single` 关闭多重散射，`march` 改用逐像素视线积分，`refresh` 强制刷新启用中的白天散射表。默认 `default` 使用缓存。轨迹不记录这些对照选项。
+
 ## M2.3 · 行星时间、自转与昼夜
 
 [完整应用](dist/Apsinaut-M2.3-arm64.zip) · [基础应用](dist/Apsinaut-Base-M2.3-arm64.zip) · [两种视角、测试与限制](docs/M2.3.md) · [地表固连录像](runs/m23/after/day.mp4) · [空间固定录像](runs/m23/after/spin.mp4)

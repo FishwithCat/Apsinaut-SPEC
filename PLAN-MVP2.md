@@ -1,6 +1,6 @@
 # Apsinaut · MVP2 高保真动态 Planet Engine
 
-**状态**　从 [M1.5](docs/M1.5.md) 的 `db29edb` 接入。[M2.0 基线与诊断](docs/M2.0.md)已落地。[M2.1 原版](docs/M2.1.md)保留为 balanced 对照。[穿云闪烁修复](docs/M2.1-flicker.md)已作为 stable 默认启用，两处连续明暗跳变未再复现。按原四点参考，上、下穿误差分别降低 54.84% 和 53.74%，未达到双向 60% 要求。正常速度交互观感待复核，M2.1 暂未通过。[M2.2 地形与喜马拉雅包](docs/M2.2.md)已实现，两条剖面的高差误差和绝对误差 P95 均降低。投影超限和帧时间见报告，正常速度交互评审待完成。[M2.3 时间与参考系](docs/M2.3.md)已实现，动态日照按需启用。原生窗口有超过 50 ms 的间隔，交互观感待评审。M1.6 与最终长测仍待执行。
+**状态**　从 [M1.5](docs/M1.5.md) 的 `db29edb` 接入。[M2.0 基线与诊断](docs/M2.0.md)已落地。[M2.1 原版](docs/M2.1.md)保留为 balanced 对照。[穿云闪烁修复](docs/M2.1-flicker.md)已作为 stable 默认启用，两处连续明暗跳变未再复现。按原四点参考，上、下穿误差分别降低 54.84% 和 53.74%，未达到双向 60% 要求。正常速度交互观感待复核，M2.1 暂未通过。[M2.2 地形与喜马拉雅包](docs/M2.2.md)已实现，两条剖面的高差误差和绝对误差 P95 均降低。投影超限和帧时间见报告，正常速度交互评审待完成。[M2.3 时间与参考系](docs/M2.3.md)已实现，动态日照按需启用。原生窗口有超过 50 ms 的间隔，交互观感待评审。[M2.4 大气与光照](docs/M2.4.md)已实现。13 段离屏与两段原生窗口短测达标，谷地阴影边界和高空条状云仍需复核，待交互评审。M1.6 与最终长测仍待执行。
 
 **交付体验**　在喜马拉雅山谷中看日出，沿山脊升至雪峰上方，继续拉远至 400 km，保持山系位置、光照和尺度连续。切到空间固定视角，看地球自转、晨昏线移动和城市灯光亮起。再转到夏威夷，贴云顶横移、穿云下降、停在火山口边。全程可手动接管，空缓存断网也能完成。安装增强包后可以看清更细的山脊和海岸。
 
@@ -114,9 +114,9 @@ CPU 使用 `f64`、米、弧度和秒，先减局部原点再转 GPU `f32`。明
 
 ### M2.4 · 大气与光照
 
-- [ ] 从[现有散射计算](src/atmosphere.rs)和[大气合成](src/air.wgsl)出发，分开评估透射率、天空散射查找表、多重散射近似及其更新成本。缓存按天体形状和大气参数隔离，连续改变日照时避免整套资源反复重建。
-- [ ] 改善山谷远山的明暗层次、高山空气透视、云层背光、地表长阴影、地影和轨道大气薄边。检查地表至大气外的过渡与掠射方向精度。
-- [ ] 在线性空间合成直射、天空光、云影和海面反射，统一 HDR 色调映射与曝光。保留固定 EV 对照。若引入自动曝光，单独检查进出云层和日出时的亮度跳变。
+- [x] 从[现有散射计算](src/atmosphere.rs)和[大气合成](src/air.wgsl)出发，分开评估透射率、天空散射查找表、多重散射近似及其更新成本。缓存按天体形状和大气参数隔离，连续改变日照时避免整套资源反复重建。
+- [x] 改善山谷远山的明暗层次、高山空气透视、云层背光、地表长阴影、地影和轨道大气薄边。检查地表至大气外的过渡与掠射方向精度。
+- [x] 在线性空间合成直射、天空光、云影和海面反射，统一 HDR 色调映射与曝光。保留固定 EV 对照。若引入自动曝光，单独检查进出云层和日出时的亮度跳变。
 
 **通过条件**　同一天气和太阳轨迹下对照谷地、峰顶、10 km、30 km、100 km、400 km 及全盘。太阳过地平线时无突变、色带、亮边断裂或重复光源。对照实拍说明地点、天气、时间、焦距差异。无大气天体验证无大气资源和绘制开销。
 
@@ -204,6 +204,9 @@ run_planet_review mountain --replay "$project_root/docs/m20/everest.csv" --once
 run_planet_review everest --review everest
 run_planet_review mountain_base --no-detail --review everest
 run_planet_review mountain_bench --review bench --segments mountain
+run_planet_review sunrise --replay "$project_root/docs/m24/valley.csv" --once
+run_planet_review peak --replay "$project_root/docs/m24/peak.csv" --once
+run_planet_review dawn_bench --review bench --segments dawn
 run_planet_review day --tour day --once
 run_planet_review spin --tour spin --once
 run_planet_review time_bench --review bench --segments day,spin

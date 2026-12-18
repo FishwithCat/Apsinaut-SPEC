@@ -172,6 +172,7 @@ struct Scene {
     surface: Pass,
     clouds: Option<(Pass, TextureView)>,
     history: Option<cloud::History>,
+    sunlight: Option<TextureView>,
     aerial: Option<aerial::Aerial>,
 }
 
@@ -240,14 +241,14 @@ impl Scene {
         );
         shader.push_str(&layers);
         let sun = body.environment.atmosphere.map(|atmosphere| {
-            shader.push_str(&atmosphere.shader());
+            shader.push_str(&atmosphere.shader(crate::earth::options().air_mode));
             shader.push_str(include_str!("air.wgsl"));
             renderer.texture_map(
                 atmosphere::WIDTH,
                 atmosphere::HEIGHT,
-                TextureFormat::Rgba8Unorm,
+                TextureFormat::Rgba16Float,
                 1,
-                renderer.sunlight.borrow_mut().get(atmosphere),
+                renderer.sunlight.borrow_mut().get(body.shape, atmosphere),
             )
         });
         if !matches!(body.material, Material::Mapped { .. }) {
@@ -280,6 +281,7 @@ impl Scene {
                 surface: Pass::new(device, &shader, FORMAT, &bindings),
                 clouds: None,
                 history: None,
+                sunlight: sun,
                 aerial: None,
                 pages: None,
             };
@@ -424,6 +426,16 @@ impl Renderer {
         }
     }
 
+    /// Active GPU resources and number of daylight transport draws.
+    pub fn air_stats(&self) -> (bool, Option<u64>) {
+        let active = self.scene.borrow();
+        let scene = active.as_ref().expect("draw before inspecting resources");
+        (
+            scene.sunlight.is_some(),
+            scene.aerial.as_ref().map(|a| a.updates),
+        )
+    }
+
     pub fn clouds_allocated(&self) -> bool {
         self.scene
             .borrow()
@@ -527,7 +539,10 @@ impl Renderer {
         };
         // Flight resolved the light once, before mesh selection and shadow culling.
         let light = pose.sun;
-        let transport = if scene.aerial.is_some() && crate::earth::options().cloud_mode.balanced() {
+        let transport = if scene.aerial.is_some()
+            && crate::earth::options().cloud_mode.balanced()
+            && crate::earth::options().air_mode != atmosphere::Mode::March
+        {
             let height_km = (eye.dot(g).sqrt() - 1.) * shape.a * 0.001;
             body.environment
                 .atmosphere
@@ -612,9 +627,9 @@ impl Renderer {
                 self.timer.as_ref().map(|t| &t.queries),
             );
             if transport > 0.
-                && let Some(aerial) = &scene.aerial
+                && let Some(aerial) = &mut scene.aerial
             {
-                aerial.draw(&mut encoder);
+                aerial.draw(&mut encoder, frame[0], frame[4], frame[3][3] < 0.);
             }
             if !mode.mask
                 && !mode.coverage
